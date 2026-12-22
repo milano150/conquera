@@ -12,7 +12,9 @@
 // (gold_mine, fishing_harbor, offshore_rig, oil_field, diamond_mine, uranium_mine, silver_mine, market, ...).
 import 'dart:math' show ln10, log;
 
+import 'resources_v2.dart';
 import 'territory_types.dart';
+import 'world_maps.dart';
 
 class TerritoryRule {
   /// Multiplier on the building's income there (gold/sec and gold/sec per
@@ -277,6 +279,12 @@ class BuildingOverrides {
 
   static TerritoryRule? _find(String buildingId, String? territoryId) {
     if (territoryId == null) return null;
+    final own = _findExact(buildingId, territoryId);
+    // A region without its own rule uses its country's.
+    return own ?? _findExact(buildingId, WorldMaps.countryOf(territoryId));
+  }
+
+  static TerritoryRule? _findExact(String buildingId, String territoryId) {
     final exact = byBuilding[buildingId]?[territoryId];
     if (exact != null) return exact;
     final groups = byGroup[buildingId];
@@ -287,15 +295,31 @@ class BuildingOverrides {
     return null;
   }
 
+  /// Set by GameRules.applyWorldConfig: the open world uses the v2 map.
+  static bool useV2 = false;
+
+  /// The v2 table for a resource building, or null for anything else.
+  static Map<String, double>? _v2Table(String buildingId) =>
+      useV2 ? resourceRatesV2[buildingId] : null;
+
   /// Income multiplier for [buildingId] in [territoryId] (1 if untouched).
   static double rateOf(String buildingId, String? territoryId) {
     if (territoryId == null) return 1;
+    if (useV2 && buildingId == 'oil_refinery') return refineryRateV2;
+    final table = _v2Table(buildingId);
+    if (table != null) return table[territoryId] ?? 1;
     return _find(buildingId, territoryId)?.rate ??
         defaultRate[buildingId] ??
         1;
   }
 
   /// true / false to force availability, null to use the normal rules.
-  static bool? allowedOf(String buildingId, String? territoryId) =>
-      _find(buildingId, territoryId)?.allowed;
+  static bool? allowedOf(String buildingId, String? territoryId) {
+    final table = _v2Table(buildingId);
+    // Gold mines can be built anywhere.
+    if (table != null && buildingId != 'gold_mine') {
+      return table.containsKey(territoryId);
+    }
+    return _find(buildingId, territoryId)?.allowed;
+  }
 }

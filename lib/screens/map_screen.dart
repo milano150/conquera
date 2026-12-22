@@ -5,6 +5,7 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import '../config/world_maps.dart';
 
 import '../services/sfx.dart';
 import '../config/dev_session.dart';
@@ -501,7 +502,7 @@ class _MapScreenState extends State<MapScreen>
 
     Rect? union;
     for (final province in _controller.provinces) {
-      if (!_africaIds.contains(province.id)) continue;
+      if (!_africaIds.contains(WorldMaps.countryOf(province.id))) continue;
       union = union == null
           ? province.bounds
           : union.expandToInclude(province.bounds);
@@ -518,15 +519,20 @@ class _MapScreenState extends State<MapScreen>
     final zone = _zoneRect;
     if (zone != null) return (zone.top, zone.bottom);
     final map = _controller.mapSize;
-    final top =
-        (_controller.provinceById('GL')?.bounds.top ?? 0) -
-            map.height * _topMarginFrac;
-
+    double? north;
     double? south;
-    for (final id in const ['AR', 'CL']) {
-      final bottom = _controller.provinceById(id)?.bounds.bottom;
-      if (bottom != null && (south == null || bottom > south)) south = bottom;
+    for (final province in _controller.provinces) {
+      final country = WorldMaps.countryOf(province.id);
+      final bounds = province.bounds;
+      if (country == 'GL' && (north == null || bounds.top < north)) {
+        north = bounds.top;
+      }
+      if ((country == 'AR' || country == 'CL') &&
+          (south == null || bounds.bottom > south)) {
+        south = bounds.bottom;
+      }
     }
+    final top = (north ?? 0) - map.height * _topMarginFrac;
     final bottom = (south ?? map.height) + map.height * _bottomMarginFrac;
     return (top, bottom);
   }

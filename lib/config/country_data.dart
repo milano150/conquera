@@ -1,3 +1,5 @@
+import 'world_v2_data.dart';
+
 /// Static facts about every country on the map, keyed by the same id the
 /// SVG gives each province (ISO 3166-1 alpha-2: "US", "FR", ...; the
 /// Caribbean Netherlands are BQBO, BQSA and BQSE). Covers every territory
@@ -236,7 +238,7 @@ class CountryData {
 
   /// Area of one country in km². Unknown ids count as 0, so a map id
   /// missing from the table never breaks the leaderboard.
-  static int areaOf(String provinceId) => areaKm2[provinceId] ?? 0;
+  static int areaOf(String provinceId) => areaKm2[provinceId] ?? regionAreaKm2[provinceId] ?? 0;
 
   /// Combined area of an empire (a player's owned province ids).
   static int totalArea(Iterable<String> provinceIds) {

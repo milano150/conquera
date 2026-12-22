@@ -5,6 +5,8 @@ import 'package:flutter/foundation.dart';
 
 import '../models/province.dart';
 import '../config/sea_links.dart';
+import '../config/world_maps.dart';
+import '../config/world_v2_data.dart';
 import '../services/border_finder.dart';
 import '../services/sfx.dart';
 import '../services/svg_map_parser.dart';
@@ -69,7 +71,7 @@ class MapController extends ChangeNotifier {
           for (final e in BorderFinder.find(_provinces, _mapSize).entries)
             e.key: {...e.value},
         };
-        for (final link in seaLinks) {
+        for (final link in assetPath == WorldMaps.v2 ? seaLinksV2 : seaLinks) {
           final a = link.$1;
           final b = link.$2;
           if (!_provinceLookup.containsKey(a) ||

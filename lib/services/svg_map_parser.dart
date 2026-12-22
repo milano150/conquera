@@ -5,6 +5,7 @@ import 'package:path_drawing/path_drawing.dart';
 import 'package:xml/xml.dart';
 
 import '../config/territory_names.dart';
+import '../config/world_maps.dart';
 import '../models/province.dart';
 import 'map_parse_result.dart';
 
@@ -90,7 +91,10 @@ class SvgMapParser {
   static Future<MapParseResult> parseAsset(String assetPath) async {
     final cached = _assetCache[assetPath];
     if (cached != null) return cached;
-    final future = rootBundle.loadString(assetPath).then(parseString);
+    final future = rootBundle.loadString(assetPath).then(
+          // The v2 map is already detailed; smoothing would distort it.
+          (svg) => parseString(svg, smooth: assetPath != WorldMaps.v2),
+        );
     _assetCache[assetPath] = future;
     try {
       return await future;
@@ -105,7 +109,7 @@ class SvgMapParser {
   static final Map<String, Future<MapParseResult>> _assetCache = {};
 
   /// Parses raw SVG markup into a [MapParseResult].
-  static MapParseResult parseString(String svgSource) {
+  static MapParseResult parseString(String svgSource, {bool smooth = true}) {
     final document = XmlDocument.parse(svgSource);
     final svgRoot = document.findAllElements('svg').first;
 
@@ -137,7 +141,7 @@ class SvgMapParser {
           TerritoryNames.of(key, nameAttr ?? cssClass ?? key);
 
       Path shape = parseSvgPathData(d);
-      shape = _smoothPath(shape);
+      if (smooth) shape = _smoothPath(shape);
       if (offset != Offset.zero) {
         shape = shape.shift(offset);
       }

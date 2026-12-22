@@ -1978,6 +1978,8 @@ class FirestoreService {
     required String gameId,
     required String uid,
   }) async {
+    // Rates depend on the world's map and prices.
+    GameRules.applyWorldConfig((await _gameRef(gameId).get()).data());
     final ref = _playerRef(gameId, uid);
     final snap = await ref.get();
     final data = snap.data();

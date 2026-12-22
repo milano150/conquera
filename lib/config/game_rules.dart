@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'building_overrides.dart';
+import 'resources_v2.dart';
 import 'territory_types.dart';
 
 /// Shows up to 3 decimals without trailing zeros (0.06, 0.15, 12).
@@ -242,6 +243,7 @@ class GameRules {
 
   /// Reads the settings out of a world document's data (null = defaults).
   static void applyWorldConfig(Map<String, dynamic>? world) {
+    BuildingOverrides.useV2 = world?['map'] == 'v2';
     final c = world?['config'];
     _cfg = c is Map ? Map<String, dynamic>.from(c) : const {};
     final legacy = world?['attackCooldownMinutes'];
@@ -273,7 +275,9 @@ class GameRules {
 
   /// The world's price for [id], or [base] when it sets none.
   static int buildingCostOf(String id, int base) =>
-      _perBuilding('buildingCosts', id)?.round() ?? base;
+      _perBuilding('buildingCosts', id)?.round() ??
+      (BuildingOverrides.useV2 ? buildingCostsV2[id] : null) ??
+      base;
 
   /// Gold price of claiming a bordering unclaimed province. Claiming does
   /// not start (or wait for) the attack cooldown.

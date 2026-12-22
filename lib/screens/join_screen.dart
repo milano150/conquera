@@ -6,6 +6,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 
 import '../config/player_colors.dart';
 import '../config/recent_worlds.dart';
+import '../config/world_maps.dart';
 import '../models/player_state.dart';
 import '../models/province.dart';
 import '../services/firestore_service.dart';
@@ -17,7 +18,6 @@ import '../widgets/conquera_text_field.dart';
 import '../widgets/player_tag.dart';
 import '../widgets/light_screens_observer.dart';
 import 'loading_screen.dart';
-import 'map_screen.dart';
 
 /// Second screen, for a player's first visit to a world: pick a name and a
 /// color. Entering creates the player (with the starting gold) and drops
@@ -52,10 +52,12 @@ class _JoinScreenState extends State<JoinScreen> {
   void initState() {
     super.initState();
     // Start parsing the map now so joining and opening the map are quick.
-    SvgMapParser.parseAsset(MapScreen.defaultAssetPath).then(
-      (_) {},
-      onError: (Object e) => debugPrint('Map preload failed: $e'),
-    );
+    WorldMaps.assetForGame(widget.gameId)
+        .then(SvgMapParser.parseAsset)
+        .then(
+          (_) {},
+          onError: (Object e) => debugPrint('Map preload failed: $e'),
+        );
     _playersSub = _service.watchPlayers(gameId: widget.gameId).listen(
       (players) {
         if (!mounted) return;
@@ -114,7 +116,8 @@ class _JoinScreenState extends State<JoinScreen> {
     try {
       final uid = FirebaseAuth.instance.currentUser!.uid;
       debugPrint('[join] parsing map');
-      final map = await SvgMapParser.parseAsset(MapScreen.defaultAssetPath);
+      final asset = await WorldMaps.assetForGame(widget.gameId);
+      final map = await SvgMapParser.parseAsset(asset);
 
       debugPrint('[join] joining world');
       final spawn = await _service

@@ -1,3 +1,6 @@
+import 'resources_v2.dart';
+import 'world_maps.dart';
+
 /// What kind of place each territory is. Decides which buildings a province
 /// may build (see [GameRules.buildingsFor]). Ids are the same ISO 3166-1
 /// alpha-2 ids the SVG uses (the Caribbean Netherlands are BQBO, BQSA, BQSE).
@@ -12,6 +15,7 @@ class TerritoryTypes {
   /// only touch the Caspian, which is a lake, so they count as landlocked.)
   static const Set<String> landlocked = {
     // Europe
+    'AD', 'LI', 'SM', 'VA',
     'AT', 'BY', 'CH', 'CZ', 'HU', 'LU', 'MD', 'MK', 'RS', 'SK', 'XK',
     // Caucasus & Central Asia
     'AM', 'AZ', 'KZ', 'KG', 'TJ', 'TM', 'UZ',
@@ -54,12 +58,17 @@ class TerritoryTypes {
   };
 
   static bool isMountainous(String provinceId) =>
-      mountainous.contains(provinceId);
+      mountainous.contains(provinceId) ||
+      mountainous.contains(WorldMaps.countryOf(provinceId));
 
-  static bool isLandlocked(String provinceId) => landlocked.contains(provinceId);
+  static bool isLandlocked(String provinceId) =>
+      landlocked.contains(provinceId) ||
+      inlandRegionsV2.contains(provinceId) ||
+      landlocked.contains(WorldMaps.countryOf(provinceId));
 
   static bool isCoastal(String provinceId) => !isLandlocked(provinceId);
 
   static bool isIslandArchipelago(String provinceId) =>
-      islandArchipelagos.contains(provinceId);
+      islandArchipelagos.contains(provinceId) ||
+      islandArchipelagos.contains(WorldMaps.countryOf(provinceId));
 }

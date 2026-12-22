@@ -4,6 +4,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 
 import '../config/recent_worlds.dart';
 import '../config/saved_world.dart';
+import '../config/world_maps.dart';
 import '../services/firestore_service.dart';
 import '../state/map_controller.dart';
 import '../theme/conquera_theme.dart';
@@ -119,7 +120,15 @@ class _LoadingScreenState extends State<LoadingScreen>
     final network = _fetch(); // runs while the screen fades in
     await Future<void>.delayed(_settle);
 
-    await MapController.preload(MapScreen.defaultAssetPath);
+    final String mapAsset;
+    try {
+      mapAsset = await WorldMaps.assetForGame(widget.gameId);
+    } catch (e) {
+      debugPrint('Reading the world\'s map failed: $e');
+      if (mounted) Navigator.of(context).pop();
+      return;
+    }
+    await MapController.preload(mapAsset);
     final ok = await network;
 
     final left = _minTime - DateTime.now().difference(started);
@@ -160,6 +169,7 @@ class _LoadingScreenState extends State<LoadingScreen>
       FadeRoute<void>(
         builder: (_) => MapScreen(
           gameId: widget.gameId,
+          assetPath: mapAsset,
           focusProvinceId: widget.focusProvinceId,
         ),
       ),
