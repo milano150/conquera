@@ -19,7 +19,7 @@ import 'package:flutter/services.dart';
 class Sfx {
   const Sfx._();
 
-  /// Flip to false later if we add a mute option in settings.
+  /// Set by the "Sound effects" switch in settings.
   static bool enabled = true;
 
   static const _names = [
@@ -43,6 +43,15 @@ class Sfx {
   static Future<void> init() => _ready ??= _init();
 
   static Future<void> _init() async {
+    // Don't take audio focus, so Spotify etc. keep playing underneath.
+    try {
+      await AudioPlayer.global.setAudioContext(
+        AudioContextConfig(focus: AudioContextConfigFocus.mixWithOthers)
+            .build(),
+      );
+    } catch (e) {
+      debugPrint('Sfx: could not set audio context: $e');
+    }
     for (final name in _names) {
       final players = <AudioPlayer>[];
       for (var i = 0; i < _poolSize; i++) {

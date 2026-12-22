@@ -7,6 +7,7 @@ import '../config/recent_worlds.dart';
 import '../services/firestore_service.dart';
 import '../services/world_entry.dart';
 import '../theme/conquera_theme.dart';
+import '../widgets/beta_login_dialog.dart';
 import 'worlds_screen.dart';
 
 /// The first screen: the title, the version and a Play button. Play slides
@@ -199,6 +200,14 @@ class _HomeScreenState extends State<HomeScreen>
                             minimumSize: const Size.fromHeight(46),
                           ),
                           child: const Text('Play'),
+                        ),
+                        const SizedBox(height: ConqueraSpace.sm),
+                        TextButton(
+                          onPressed: () => showDialog<void>(
+                            context: context,
+                            builder: (_) => const BetaLoginDialog(),
+                          ),
+                          child: const Text('Log in as player'),
                         ),
                       ],
                     ),

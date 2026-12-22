@@ -139,8 +139,9 @@ class NotificationsController {
     _subs.add(
       _game
           .collection('events')
+          .where('defenderId', isEqualTo: uid)
           .orderBy('at', descending: true)
-          .limit(60)
+          .limit(30)
           .snapshots()
           .listen((snap) {
         _attacks = [
@@ -172,8 +173,9 @@ class NotificationsController {
     _subs.add(
       _game
           .collection('missiles')
+          .where('defenderId', isEqualTo: uid)
           .orderBy('at', descending: true)
-          .limit(60)
+          .limit(30)
           .snapshots()
           .listen((snap) {
         _missiles = [

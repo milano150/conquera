@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 
+import '../config/dev_session.dart';
 import '../config/recent_worlds.dart';
 import '../screens/join_screen.dart';
 import '../screens/loading_screen.dart';
@@ -28,6 +29,9 @@ class WorldEntry {
   }) async {
     final id = worldId.trim();
     if (id.isEmpty) return 'Enter a world id.';
+
+    // Normal entry is always as this device's own account.
+    DevSession.reset();
 
     try {
       final uid = FirebaseAuth.instance.currentUser!.uid;

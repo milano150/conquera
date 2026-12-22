@@ -1,9 +1,9 @@
 next additions
 
-read the strucuture of my project using the least tokens possible. give .dart file replacements when i ask
+read the strucuture of my project using the least tokens possible. give a goto extractable zip file if i have to edit more than 3 dart files, else give only .dart files replacements, when i ask for edits
 
 
-pre beta 1.1
+beta 1.1
 
 - fix back to lobby and add loading screen
 - main screen overhaul
@@ -13,6 +13,25 @@ pre beta 1.1
 - respawn as insurgency
 - pointless text removal
 - minimal sound design
+
+beta 1.2
+
+- db to server approach
+- much larger map
+- better insurgency
+- sounds off setting, (spotify problem)
+- no landscape
+
+
+
+
+
+flutter create . --platforms web
+flutter build web --release
+
+
+
+
 
 
 

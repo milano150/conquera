@@ -1,13 +1,18 @@
 import 'package:flutter/widgets.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../services/sfx.dart';
 import '../theme/conquera_theme.dart';
 
-/// Device-local app settings. Only "dark oceans" for now.
+/// Device-local app settings. "Dark oceans" and sound effects.
 class AppSettings {
   const AppSettings._();
 
   static const String _darkOceansKey = 'dark_oceans';
+
+  static const String _soundKey = 'sound_effects';
+
+  static bool get soundOn => Sfx.enabled;
 
   static bool get darkOceans => ConqueraColors.darkOceans;
 
@@ -17,6 +22,13 @@ class AppSettings {
     // The app is always in light mode now (dark / neon were removed).
     ConqueraColors.mode = ConqueraMode.light;
     ConqueraColors.darkOceans = prefs.getBool(_darkOceansKey) ?? false;
+    Sfx.enabled = prefs.getBool(_soundKey) ?? true;
+  }
+
+  static Future<void> setSoundOn(bool value) async {
+    Sfx.enabled = value;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_soundKey, value);
   }
 
   static Future<void> setDarkOceans(bool value) async {

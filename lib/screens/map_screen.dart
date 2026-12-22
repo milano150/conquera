@@ -5,9 +5,9 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:firebase_auth/firebase_auth.dart';
 
 import '../services/sfx.dart';
+import '../config/dev_session.dart';
 import '../config/saved_world.dart';
 import '../config/game_rules.dart';
 import '../config/territory_types.dart';
@@ -130,7 +130,7 @@ class _MapScreenState extends State<MapScreen>
   // Live game data. Notifiers (instead of plain fields) so the province
   // window can listen to the same data without opening its own streams.
   final FirestoreService _firestore = FirestoreService();
-  late final String _uid = FirebaseAuth.instance.currentUser!.uid;
+  late final String _uid = DevSession.uid;
   late final NotificationsController _notifs =
       NotificationsController(gameId: widget.gameId, uid: _uid);
   StreamSubscription<Map<String, ProvinceState>>? _provincesSub;
@@ -452,7 +452,7 @@ class _MapScreenState extends State<MapScreen>
       },
       onError: (Object e) => debugPrint('World settings stream error: $e'),
     );
-    _logSub = _firestore.watchLog(gameId: widget.gameId).listen(
+    _logSub = _firestore.watchLog(gameId: widget.gameId, limit: 30).listen(
       (list) {
         _logEntries = list;
         if (_viewingLog) _markLogSeen();
@@ -2256,7 +2256,7 @@ class _MapScreenState extends State<MapScreen>
                       ),
                     ),
                     child: Text(
-                      unread > 99 ? '99+' : '$unread',
+                      unread >= 30 ? '30+' : '$unread',
                       style: const TextStyle(
                         color: Colors.white,
                         fontSize: 10.5,

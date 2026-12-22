@@ -16,6 +16,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (mounted) setState(() {});
   }
 
+  Future<void> _toggleSound(bool value) async {
+    await AppSettings.setSoundOn(value);
+    if (mounted) setState(() {});
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -86,6 +91,30 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   Switch(
                     value: AppSettings.darkOceans,
                     onChanged: _toggle,
+                    activeColor: ConqueraColors.accent,
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: ConqueraSpace.sm),
+            Container(
+              padding: const EdgeInsets.symmetric(
+                horizontal: ConqueraSpace.md,
+                vertical: ConqueraSpace.xs,
+              ),
+              decoration: BoxDecoration(
+                color: ConqueraColors.surface,
+                borderRadius: BorderRadius.circular(18),
+                border: Border.all(color: ConqueraColors.divider),
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text('Sound effects', style: ConqueraText.value),
+                  ),
+                  Switch(
+                    value: AppSettings.soundOn,
+                    onChanged: _toggleSound,
                     activeColor: ConqueraColors.accent,
                   ),
                 ],
