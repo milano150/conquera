@@ -103,6 +103,8 @@ class PlayerState {
   double goldAt(DateTime now) {
     final since = goldUpdatedAt ?? now;
     final seconds = now.difference(since).inMilliseconds / 1000.0;
-    return gold + goldRate * (seconds < 0 ? 0 : seconds);
+    final value = gold + goldRate * (seconds < 0 ? 0 : seconds);
+    // Maintenance can drain the bank, but never below empty.
+    return value < 0 ? 0 : value;
   }
 }

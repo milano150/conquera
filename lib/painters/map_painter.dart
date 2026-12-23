@@ -544,7 +544,7 @@ class TargetPainter extends CustomPainter {
 int _alpha(double opacity) => min(255, max(0, (opacity * 255).round()));
 
 /// How a battle ended, as far as the battle layer is concerned.
-enum BattleOutcome { pending, won, lost }
+enum BattleOutcome { pending, won, lost, abandoned }
 
 /// Everything the [BattlePainter] needs to know about the running battle.
 class BattleView {
@@ -634,7 +634,13 @@ class BattlePainter extends CustomPainter {
 
     final t = fx.value;
 
-    if (view.outcome == BattleOutcome.won && t > 0) {
+    if (view.outcome == BattleOutcome.abandoned) {
+      // The sweep in reverse: the owner's color draws back off the land.
+      _paintSweep(
+        canvas,
+        1 - Curves.easeInOutSine.transform(t.clamp(0.0, 1.0)),
+      );
+    } else if (view.outcome == BattleOutcome.won && t > 0) {
       _paintSweep(canvas, Curves.easeInOutSine.transform(t.clamp(0.0, 1.0)));
     } else if (view.outcome == BattleOutcome.lost) {
       _paintTarget(canvas);

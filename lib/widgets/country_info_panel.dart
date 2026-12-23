@@ -44,6 +44,9 @@ class CountryInfoPanel extends StatelessWidget {
   final VoidCallback? onAttack;
   final VoidCallback? onClaim;
 
+  /// Gives the territory up. Null = no Abandon button.
+  final VoidCallback? onAbandon;
+
   /// What claiming this territory costs the player right now.
   final int? claimPrice;
 
@@ -89,6 +92,7 @@ class CountryInfoPanel extends StatelessWidget {
     this.attackReadyAt,
     this.onAttack,
     this.onClaim,
+    this.onAbandon,
     this.claimPrice,
     this.useIcon,
     this.useColor,
@@ -204,6 +208,17 @@ class CountryInfoPanel extends StatelessWidget {
                         cost: useCancel ? null : useCost,
                         onPressed:
                             useCancel ? onUseCancel : (useEnabled ? onUse : null),
+                      ),
+                      const SizedBox(width: ConqueraSpace.sm),
+                    ],
+                    if (onAbandon != null) ...[
+                      OutlinedButton(
+                        onPressed: onAbandon,
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: ConqueraColors.danger,
+                          side: BorderSide(color: ConqueraColors.danger),
+                        ),
+                        child: const Text('Abandon'),
                       ),
                       const SizedBox(width: ConqueraSpace.sm),
                     ],

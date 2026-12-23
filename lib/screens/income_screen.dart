@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import '../config/game_rules.dart';
 import '../models/player_state.dart';
 import '../models/province_state.dart';
+import '../services/port_service.dart';
 import '../services/server_clock.dart';
 import '../theme/conquera_theme.dart';
 import '../widgets/gold_amount.dart';
@@ -45,21 +46,23 @@ class IncomeScreen extends StatefulWidget {
 class _Earning {
   final String id;
   final String name;
-  final double tax;
   final BuildingDef? building;
   final double buildingIncome;
   final int partners;
 
+  /// Extra note for ports and chokepoints.
+  final String? trade;
+
   const _Earning({
     required this.id,
     required this.name,
-    required this.tax,
     required this.building,
     required this.buildingIncome,
     required this.partners,
+    this.trade,
   });
 
-  double get total => tax + buildingIncome;
+  double get total => buildingIncome;
 }
 
 /// One slice of the income split.
@@ -214,10 +217,18 @@ class _IncomeScreenState extends State<IncomeScreen> {
       earnings.add(_Earning(
         id: p.id,
         name: widget.provinceNames[p.id] ?? p.id,
-        tax: GameRules.goldPerTerritoryPerSec,
         building: def,
-        buildingIncome: def?.incomeFor(partners, p.id) ?? 0,
+        buildingIncome: def?.id == 'port' || def?.id == 'chokepoint'
+            ? p.tradeIncome
+            : def?.incomeFor(partners, p.id) ?? 0,
         partners: partners,
+        trade: def?.id == 'port'
+            ? (PortService.isLinked(p, all)
+                ? 'trading with ${widget.provinceNames[p.portTo] ?? p.portTo}'
+                : 'not linked')
+            : def?.id == 'chokepoint'
+                ? (p.gateClosed ? 'closed to trade' : 'open, collecting tolls')
+                : null,
       ));
     }
     earnings.sort((a, b) {
@@ -236,26 +247,21 @@ class _IncomeScreenState extends State<IncomeScreen> {
         .where((p) => GameRules.isIncomeBuilding(p.buildingType))
         .length;
 
-    // Split by source: tax first, then each income-making building type.
-    final taxTotal = earnings.fold<double>(0, (s, e) => s + e.tax);
-    final sources = <_Source>[
-      _Source(
-        name: 'Territory tax',
-        icon: Icons.account_balance_outlined,
-        color: _sourceColor(0),
-        count: earnings.length,
-        perSec: taxTotal,
-      ),
-    ];
+    // Split by source: each income-making building type, ports and tolls.
+    final sources = <_Source>[];
     final byType = <String, _Source>{};
     for (final e in earnings) {
       final def = e.building;
       if (def == null || e.buildingIncome <= 0) continue;
       final s = byType[def.id];
       byType[def.id] = _Source(
-        name: def.name,
+        name: def.id == 'port'
+            ? 'Port trade'
+            : def.id == 'chokepoint'
+                ? 'Chokepoint tolls'
+                : def.name,
         icon: def.icon,
-        color: s?.color ?? _sourceColor(byType.length + 1),
+        color: s?.color ?? _sourceColor(byType.length),
         count: (s?.count ?? 0) + 1,
         perSec: (s?.perSec ?? 0) + e.buildingIncome,
       );
@@ -264,9 +270,13 @@ class _IncomeScreenState extends State<IncomeScreen> {
     sources.sort((a, b) => b.perSec.compareTo(a.perSec));
 
     final sum = sources.fold<double>(0, (s, x) => s + x.perSec);
-    final perSec = me.goldRate > 0 ? me.goldRate : sum;
+    final perSec = me.goldRate;
     final land = earnings.length;
     final maxTotal = earnings.isEmpty ? 1.0 : earnings.first.total;
+    // Maintenance depends only on the territory count, so each one carries
+    // an equal share of the total.
+    final upkeepEach =
+        land == 0 ? 0.0 : GameRules.maintenancePerSec(land) / land;
 
     return Align(
       alignment: Alignment.topCenter,
@@ -282,10 +292,16 @@ class _IncomeScreenState extends State<IncomeScreen> {
           children: [
             _hero(perSec, me.goldAt(ServerClock.now())),
             _section(
+              'MAINTENANCE',
+              child: _upkeep(earnings.length, sum),
+            ),
+            _section(
               'SOURCES',
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
+                  if (sources.isEmpty)
+                    Text('Nothing is earning yet.', style: _label),
                   _splitBar(sources, sum),
                   const SizedBox(height: 14),
                   for (var i = 0; i < sources.length; i++) ...[
@@ -308,7 +324,7 @@ class _IncomeScreenState extends State<IncomeScreen> {
                 children: [
                   for (var i = 0; i < earnings.length; i++) ...[
                     if (i > 0) const SizedBox(height: 14),
-                    _territoryRow(i + 1, earnings[i], maxTotal),
+                    _territoryRow(i + 1, earnings[i], maxTotal, upkeepEach),
                   ],
                 ],
               ),
@@ -341,17 +357,46 @@ class _IncomeScreenState extends State<IncomeScreen> {
     );
   }
 
+  static String _signed(double v) =>
+      '${v < 0 ? '-' : '+'}${_amount(v.abs())}';
+
+  Widget _upkeep(int land, double gross) {
+    final cost = GameRules.maintenancePerSec(land);
+    Widget row(String label, String value, [Color? color]) => Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: Row(
+            children: [
+              Expanded(child: Text(label, style: _value)),
+              Text(value, style: _num.copyWith(color: color)),
+            ],
+          ),
+        );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        row('Buildings and trade', '${_signed(gross * 3600)}/hr'),
+        row('Maintenance', '-${_amount(cost * 3600)}/hr',
+            cost > 0 ? ConqueraColors.danger : null),
+        row(
+          'Net',
+          '${_signed((gross - cost) * 3600)}/hr',
+          gross < cost ? ConqueraColors.danger : null,
+        ),
+      ],
+    );
+  }
+
   Widget _hero(double perSec, double gold) {
     final big = ConqueraText.figure.copyWith(fontSize: 46, height: 1.0);
     final stats = <(String, String)>[
-      ('PER DAY', _amount(perSec * 86400)),
-      ('PER MIN', _amount(perSec * 60)),
-      ('PER SEC', _amount(perSec)),
+      ('PER DAY', _signed(perSec * 86400)),
+      ('PER MIN', _signed(perSec * 60)),
+      ('PER SEC', _signed(perSec)),
     ];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text('INCOME RATE', style: _sectionTitle),
+        Text('NET INCOME RATE', style: _sectionTitle),
         const SizedBox(height: 10),
         Row(
           crossAxisAlignment: CrossAxisAlignment.center,
@@ -360,10 +405,12 @@ class _IncomeScreenState extends State<IncomeScreen> {
             const SizedBox(width: 10),
             Flexible(
               child: Text(
-                '+${_amount(perSec * 3600)}',
+                _signed(perSec * 3600),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: big,
+                style: perSec < 0
+                    ? big.copyWith(color: ConqueraColors.danger)
+                    : big,
               ),
             ),
             const SizedBox(width: 8),
@@ -489,6 +536,7 @@ class _IncomeScreenState extends State<IncomeScreen> {
             Positioned.fill(child: ColoredBox(color: _line.withAlpha(110))),
             FractionallySizedBox(
               widthFactor: fraction.clamp(0.0, 1.0).toDouble(),
+              heightFactor: 1,
               child: ColoredBox(color: color),
             ),
           ],
@@ -517,11 +565,6 @@ class _IncomeScreenState extends State<IncomeScreen> {
           if (i > 0) const SizedBox(height: 14),
           _buildingRow(defs[i], ownedByType[defs[i].id]!),
         ],
-        const SizedBox(height: 14),
-        Text(
-          'The price shown is for the next one of that kind.',
-          style: _label.copyWith(fontSize: 11.5),
-        ),
       ],
     );
   }
@@ -564,18 +607,25 @@ class _IncomeScreenState extends State<IncomeScreen> {
 
   // --- Territories ---------------------------------------------------------
 
-  Widget _territoryRow(int n, _Earning e, double max) {
+  Widget _territoryRow(int n, _Earning e, double max, double upkeep) {
     final def = e.building;
-    final detail = StringBuffer('tax ${_amount(e.tax * 3600)}');
-    if (def != null && e.buildingIncome > 0) {
-      detail.write(
-          '  +  ${def.name.toLowerCase()} ${_amount(e.buildingIncome * 3600)}');
+    final detail = StringBuffer(e.trade ?? '');
+    if (def != null && e.buildingIncome > 0 && e.trade == null) {
+      detail.write(def.name.toLowerCase());
       if (def.suppliedBy.isNotEmpty) {
         detail.write(' (${e.partners} rig${e.partners == 1 ? '' : 's'})');
       } else if (def.tradesWithNeighbors) {
         detail.write(' (${e.partners} partner${e.partners == 1 ? '' : 's'})');
       }
     }
+    // "oil field +5.07, maintenance fee -0.29" on the left, net on the right.
+    final net = (e.total - upkeep) * 3600;
+    final isZero = net.abs() < 0.00005;
+    final parts = [
+      if (detail.isNotEmpty)
+        e.total > 0 ? '$detail ${_signed(e.total * 3600)}' : '$detail',
+      if (upkeep > 0) 'maintenance fee ${_signed(-upkeep * 3600)}',
+    ].join(', ');
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -600,19 +650,30 @@ class _IncomeScreenState extends State<IncomeScreen> {
                 style: _value,
               ),
             ),
-            Text('${_amount(e.total * 3600)}/hr', style: _num),
+            Text(
+              isZero ? '0/hr' : '${_signed(net)}/hr',
+              style: _num.copyWith(
+                color: isZero
+                    ? null
+                    : net > 0
+                        ? ConqueraColors.success
+                        : ConqueraColors.danger,
+              ),
+            ),
           ],
         ),
-        const SizedBox(height: 5),
-        Padding(
-          padding: const EdgeInsets.only(left: 26),
-          child: Text(
-            detail.toString(),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: _label.copyWith(fontSize: 11.5),
+        if (parts.isNotEmpty) ...[
+          const SizedBox(height: 5),
+          Padding(
+            padding: const EdgeInsets.only(left: 26),
+            child: Text(
+              parts,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: _label.copyWith(fontSize: 11.5),
+            ),
           ),
-        ),
+        ],
         const SizedBox(height: 6),
         Padding(
           padding: const EdgeInsets.only(left: 26),

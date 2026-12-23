@@ -186,6 +186,12 @@ class _LogScreenState extends State<LogScreen> {
           const TextSpan(text: ' annexed '),
           target,
         ]);
+      case LogType.abandon:
+        return _line(e, ConqueraColors.muted, [
+          actor,
+          const TextSpan(text: ' abandoned '),
+          target,
+        ]);
       case LogType.attack:
         return _line(
           e,

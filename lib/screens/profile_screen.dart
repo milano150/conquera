@@ -182,7 +182,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     goldIcon: true,
                     label: 'GOLD',
                     value: _thousands(gold),
-                    sub: '+${_thousands(me.goldRate * 3600)} per hour',
+                    sub: '${me.goldRate < 0 ? '-' : '+'}'
+                        '${_thousands(me.goldRate.abs() * 3600)} per hour',
                     accent: ConqueraColors.brass,
                   ),
                 ),

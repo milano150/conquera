@@ -81,9 +81,11 @@ class FirestoreService {
         .expand(
           (snap) => [
             for (final c in snap.docChanges)
-              // The Log shares this collection: only attacks are replayed.
+              // The Log shares this collection: only attacks and abandoned
+              // territories are replayed.
               if (c.type == DocumentChangeType.added &&
-                  (c.doc.data()?['type'] ?? 'attack') == 'attack')
+                  const ['attack', 'abandon']
+                      .contains(c.doc.data()?['type'] ?? 'attack'))
                 BattleEvent.fromDoc(c.doc),
           ],
         );
@@ -1925,6 +1927,101 @@ class FirestoreService {
         'actorName': _nameOf(playerSnap),
         'actorColor': _colorOf(playerSnap),
         'targetId': provinceId,
+      });
+      return null;
+    });
+
+    if (error != null) throw GameActionException(error);
+  }
+
+  /// Gives up a territory with no building: it turns neutral and its power
+  /// is split evenly among the player's bordering territories (lost if there
+  /// are none). A player can't abandon their last territory. Throws
+  /// [GameActionException] if it isn't allowed.
+  Future<void> abandonProvince({
+    required String gameId,
+    required String uid,
+    required String provinceId,
+    required Iterable<String> neighborIds,
+  }) async {
+    final provinceRef = _provincesRef(gameId).doc(provinceId);
+    final playerRef = _playerRef(gameId, uid);
+    final borderRefs = [
+      for (final id in neighborIds.toSet())
+        if (id != provinceId) _provincesRef(gameId).doc(id),
+    ];
+
+    final error = await _db.runTransaction<String?>((tx) async {
+      final provinceSnap = await tx.get(provinceRef);
+      final playerSnap = await tx.get(playerRef);
+      final borderSnaps = <DocumentSnapshot<Map<String, dynamic>>>[];
+      for (final ref in borderRefs) {
+        borderSnaps.add(await tx.get(ref));
+      }
+
+      final data = provinceSnap.data();
+      if (!playerSnap.exists) return 'Player not found.';
+      if (data?['ownerId'] != uid) return "You don't own this territory.";
+      final building = data?['building'];
+      final hidden = building is Map && building['insurgent'] == true;
+      if (_buildingTypeOf(data) != 'none' && !hidden) {
+        return 'Destroy the building first.';
+      }
+      if (_ownedCount(playerSnap) <= 1) {
+        return "You can't abandon your only territory.";
+      }
+
+      // Markets next door lose a partner.
+      final shift = _shiftTrades(
+        tx,
+        borderSnaps,
+        fromOwner: uid,
+        toOwner: '',
+      );
+      // Its power moves to the player's bordering territories, in whole
+      // numbers as equal as possible.
+      final heirs = [
+        for (final snap in borderSnaps)
+          if (snap.data()?['ownerId'] == uid) snap,
+      ];
+      final power = _troopsOf(provinceSnap);
+      if (heirs.isNotEmpty && power > 0) {
+        final base = (power / heirs.length).floorToDouble();
+        var extra = power - base * heirs.length;
+        for (final snap in heirs) {
+          final bonus = min(1.0, extra);
+          extra -= bonus;
+          tx.update(snap.reference, {
+            'troops': _troopsOf(snap) + base + bonus,
+            'troopsUpdatedAt': FieldValue.serverTimestamp(),
+          });
+        }
+      }
+      tx.set(provinceRef, {
+        'ownerId': null,
+        'troops': 0,
+        'troopsUpdatedAt': FieldValue.serverTimestamp(),
+        'building': {'type': 'none', 'level': 0},
+      });
+      tx.update(
+        playerRef,
+        _settledIncomeUpdate(
+          playerSnap,
+          owned: _ownedCount(playerSnap) - 1,
+          buildingIncome: _buildingIncome(playerSnap) - shift.loss,
+          now: ServerClock.now(),
+        ),
+      );
+      _logEvent(tx, gameId, 'abandon', {
+        'actorId': uid,
+        'actorName': _nameOf(playerSnap),
+        'actorColor': _colorOf(playerSnap),
+        'targetId': provinceId,
+        // Where the sweep pulls back to.
+        'fighterIds': [
+          for (final snap in borderSnaps)
+            if (snap.data()?['ownerId'] == uid) snap.id,
+        ],
       });
       return null;
     });

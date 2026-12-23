@@ -1,6 +1,6 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 
-enum LogType { annex, attack, join, eliminated, respawn, overthrow }
+enum LogType { annex, abandon, attack, join, eliminated, respawn, overthrow }
 
 /// One line of the world-wide Log, read from games/{gameId}/events.
 ///
@@ -52,6 +52,7 @@ class LogEntry {
     final d = doc.data() ?? const <String, dynamic>{};
     final type = switch (d['type']) {
       'annex' => LogType.annex,
+      'abandon' => LogType.abandon,
       'join' => LogType.join,
       'eliminated' => LogType.eliminated,
       'respawn' => LogType.respawn,

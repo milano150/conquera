@@ -10,14 +10,15 @@ import '../state/map_controller.dart';
 import '../theme/conquera_theme.dart';
 import '../widgets/fade_route.dart';
 import '../widgets/light_screens_observer.dart';
+import '../widgets/loading_ring.dart';
 import '../services/server_clock.dart';
 import 'home_screen.dart';
 import 'map_screen.dart';
 import 'waiting_screen.dart';
 
-/// Shown right before a world opens. It does all the heavy work first (map
-/// parsing, borders, the world's first data from Firestore), so the map
-/// appears already loaded when this screen fades away.
+/// Shown while a world opens. It does the heavy work first (map parsing,
+/// borders, the world's first data from Firestore), then hands over to the map
+/// screen, which keeps the same loader up until the map is drawn.
 class LoadingScreen extends StatefulWidget {
   final String gameId;
 
@@ -56,29 +57,24 @@ class LoadingScreen extends StatefulWidget {
   State<LoadingScreen> createState() => _LoadingScreenState();
 }
 
-class _LoadingScreenState extends State<LoadingScreen>
-    with SingleTickerProviderStateMixin {
-  /// The loader never shows for less than this, so it doesn't just flash.
-  static const Duration _minTime = Duration(milliseconds: 1500);
+class _LoadingScreenState extends State<LoadingScreen> {
+  /// How long "Back to lobby" plays (it has nothing to load).
+  static const Duration _lobbyTime = Duration(milliseconds: 900);
 
   /// Heavy work waits for the screen's own fade-in to finish.
   static const Duration _settle = Duration(milliseconds: 750);
 
-  late final AnimationController _pulse = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 1500),
-  )..repeat(reverse: true);
+  /// How far the loading bar has got, 0..1.
+  double _progress = 0.1;
+
+  void _advance(double value) {
+    if (mounted && value > _progress) setState(() => _progress = value);
+  }
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) => _load());
-  }
-
-  @override
-  void dispose() {
-    _pulse.dispose();
-    super.dispose();
   }
 
   /// Network part. Returns false when the saved world can't be opened.
@@ -111,7 +107,8 @@ class _LoadingScreenState extends State<LoadingScreen>
 
   Future<void> _load() async {
     if (widget.toHome) {
-      await Future<void>.delayed(_minTime);
+      _advance(1);
+      await Future<void>.delayed(_lobbyTime);
       if (!mounted) return;
       Navigator.of(context).pushReplacement(
         FadeRoute<void>(
@@ -122,7 +119,6 @@ class _LoadingScreenState extends State<LoadingScreen>
       return;
     }
 
-    final started = DateTime.now();
     final network = _fetch(); // runs while the screen fades in
     await Future<void>.delayed(_settle);
 
@@ -134,11 +130,11 @@ class _LoadingScreenState extends State<LoadingScreen>
       if (mounted) Navigator.of(context).pop();
       return;
     }
+    _advance(0.3);
     await MapController.preload(mapAsset);
+    _advance(0.55);
     final ok = await network;
-
-    final left = _minTime - DateTime.now().difference(started);
-    if (!left.isNegative) await Future<void>.delayed(left);
+    _advance(0.75);
     if (!mounted) return;
 
     if (!ok) {
@@ -171,13 +167,20 @@ class _LoadingScreenState extends State<LoadingScreen>
     }
     if (!mounted) return;
 
+    // No transition: the map screen starts with an identical loader on top.
+    // The colors are captured here because the theme changes under it.
+    final background = ConqueraColors.land;
+    final accent = ConqueraColors.accent;
+    final track = ConqueraColors.divider;
     Navigator.of(context).pushReplacement(
-      FadeRoute<void>(
-        builder: (_) => MapScreen(
+      PageRouteBuilder<void>(
+        transitionDuration: Duration.zero,
+        pageBuilder: (_, __, ___) => MapScreen(
           gameId: widget.gameId,
           assetPath: mapAsset,
           focusProvinceId: widget.focusProvinceId,
           introFlight: widget.introFlight,
+          loader: (background: background, accent: accent, track: track),
         ),
       ),
     );
@@ -188,21 +191,13 @@ class _LoadingScreenState extends State<LoadingScreen>
     return ColoredBox(
       color: ConqueraColors.land,
       child: Center(
-        child: AnimatedBuilder(
-          animation: _pulse,
-          builder: (context, child) {
-            final t = Curves.easeInOut.transform(_pulse.value);
-            return Opacity(
-              opacity: 0.75 + 0.25 * t,
-              child: Transform.scale(scale: 0.94 + 0.06 * t, child: child),
-            );
-          },
-          child: Image.asset(
-            'assets/images/globe.png',
-            width: 140,
-            height: 140,
-            filterQuality: FilterQuality.medium,
-          ),
+        child: LoadingRing(
+          progress: _progress,
+          color: ConqueraColors.accent,
+          track: ConqueraColors.divider,
+          duration: widget.toHome
+              ? _lobbyTime
+              : const Duration(milliseconds: 600),
         ),
       ),
     );

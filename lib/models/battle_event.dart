@@ -24,7 +24,11 @@ class BattleEvent {
     required this.fighterIds,
     required this.defenderSupportIds,
     required this.at,
+    this.abandoned = false,
   });
+
+  /// The owner gave the territory up: [attackerId] is that player.
+  final bool abandoned;
 
   factory BattleEvent.fromDoc(DocumentSnapshot<Map<String, dynamic>> doc) {
     final d = doc.data() ?? const <String, dynamic>{};
@@ -33,10 +37,11 @@ class BattleEvent {
         ];
     return BattleEvent(
       id: doc.id,
-      attackerId: d['attackerId'] as String? ?? '',
+      attackerId: (d['attackerId'] ?? d['actorId']) as String? ?? '',
       defenderId: d['defenderId'] as String?,
       targetId: d['targetId'] as String? ?? '',
       won: d['won'] as bool? ?? false,
+      abandoned: d['type'] == 'abandon',
       fighterIds: ids('fighterIds'),
       defenderSupportIds: ids('defenderSupportIds'),
       at: (d['at'] as Timestamp?)?.toDate(),

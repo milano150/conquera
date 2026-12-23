@@ -92,6 +92,9 @@ class ProvinceState {
   /// Partners of a market or refinery here.
   final int trades;
 
+  /// Gold per second from a port's trade link or a chokepoint's tolls.
+  final double tradeIncome;
+
   const ProvinceState({
     required this.id,
     required this.ownerId,
@@ -107,6 +110,7 @@ class ProvinceState {
     this.trades = 0,
     this.taxes = const {},
     this.gateClosed = false,
+    this.tradeIncome = 0,
   });
 
   factory ProvinceState.fromDoc(DocumentSnapshot<Map<String, dynamic>> doc) {
@@ -144,6 +148,11 @@ class ProvinceState {
           e.key as String: (e.value as num).toInt(),
       },
       gateClosed: gate['closed'] == true,
+      tradeIncome: building is Map && (type == 'port' || type == 'chokepoint')
+          ? (building[type == 'port' ? 'portIncome' : 'chokeIncome'] as num?)
+                  ?.toDouble() ??
+              0
+          : 0,
       portReadyAt: (data['portReadyAt'] as Timestamp?)?.toDate(),
       trades: building is Map ? (building['trades'] as num?)?.toInt() ?? 0 : 0,
     );

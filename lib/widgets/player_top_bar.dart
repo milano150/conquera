@@ -176,9 +176,11 @@ class _GoldReadout extends StatelessWidget {
 
   /// Slow idle rates read better per minute (or per hour) than as 0.01/s.
   static String _rateLabel(double perSecond) {
-    if (perSecond >= 1) return '+${_trim(perSecond)}/s';
-    if (perSecond * 60 >= 1) return '+${_trim(perSecond * 60)}/min';
-    return '+${_trim(perSecond * 3600)}/hr';
+    final sign = perSecond < 0 ? '-' : '+';
+    final v = perSecond.abs();
+    if (v >= 1) return '$sign${_trim(v)}/s';
+    if (v * 60 >= 1) return '$sign${_trim(v * 60)}/min';
+    return '$sign${_trim(v * 3600)}/hr';
   }
 
   @override
@@ -206,7 +208,12 @@ class _GoldReadout extends StatelessWidget {
             Positioned(
               right: 0,
               top: area / 2 + 12,
-              child: Text(_rateLabel(rate!), style: ConqueraText.label),
+              child: Text(
+                _rateLabel(rate!),
+                style: rate! < 0
+                    ? ConqueraText.label.copyWith(color: ConqueraColors.danger)
+                    : ConqueraText.label,
+              ),
             ),
         ],
       ),

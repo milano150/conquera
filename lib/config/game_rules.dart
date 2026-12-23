@@ -219,7 +219,7 @@ class GameRules {
   // Fast-and-chaotic balance: every income building pays itself back in
   // roughly 25-40 hours (before per-territory multipliers).
   //
-  //   tax      0.00030 /s =  1.08 /hr per territory
+  //   upkeep   see [maintenancePerSec]
   //   mine     0.00040 /s =  1.44 /hr   cost  35 -> ~24 h
   //   harbor   0.00060 /s =  2.16 /hr   cost  65 -> ~30 h
   //   rig/oil  0.00110 /s =  3.96 /hr   cost 115 -> ~29 h
@@ -400,8 +400,20 @@ class GameRules {
   static bool canFight(double troops, String buildingType) =>
       canAct(troops) && !(buildingById(buildingType)?.blocksAttacks ?? false);
 
-  /// Taxes: every territory a player owns earns this much gold per second.
-  static const double goldPerTerritoryPerSec = 0.0003;
+  /// Maintenance: territories up to this many cost nothing to hold.
+  static int get freeTerritories => _n('freeTerritories', 3).round();
+
+  /// Each territory past the free ones costs this much more gold per hour
+  /// than the one before it (0.2, 0.4, 0.6, ...).
+  static double get upkeepStepPerHour =>
+      _n('upkeepStepPerHour', 0.2).toDouble();
+
+  /// Gold per second it costs to hold [territories].
+  static double maintenancePerSec(int territories) {
+    final extra = territories - freeTerritories;
+    if (extra <= 0) return 0;
+    return upkeepStepPerHour * extra * (extra + 1) / 2 / 3600;
+  }
 
   static const BuildingDef goldMine = BuildingDef(
     id: 'gold_mine',
@@ -993,12 +1005,12 @@ class GameRules {
     return null;
   }
 
-  /// Gold per second for a player with this many territories, plus the
-  /// combined output of all their buildings ([buildingIncome], per second).
+  /// Net gold per second: the combined output of all buildings and trade
+  /// ([buildingIncome]) minus maintenance. Negative when over-expanded.
   static double incomeRate({
     required int territories,
     required double buildingIncome,
   }) {
-    return territories * goldPerTerritoryPerSec + buildingIncome;
+    return buildingIncome - maintenancePerSec(territories);
   }
 }

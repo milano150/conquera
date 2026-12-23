@@ -386,6 +386,11 @@ class LogPanel extends StatelessWidget {
           actor,
           TextSpan(text: ' annexed ${_province(e.targetId)}'),
         ], e.at);
+      case LogType.abandon:
+        return _miniLine(ConqueraColors.muted, [
+          actor,
+          TextSpan(text: ' abandoned ${_province(e.targetId)}'),
+        ], e.at);
       case LogType.attack:
         return _miniLine(
           e.won ? ConqueraColors.success : ConqueraColors.danger,

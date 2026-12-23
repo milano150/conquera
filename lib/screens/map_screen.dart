@@ -33,6 +33,7 @@ import '../screens/updates_screen.dart';
 import '../services/firestore_service.dart';
 import '../state/map_controller.dart';
 import '../theme/conquera_theme.dart';
+import '../widgets/loading_ring.dart';
 import '../widgets/attack_dialog.dart';
 import '../widgets/country_info_panel.dart';
 import '../widgets/gold_amount.dart';
@@ -82,12 +83,17 @@ class MapScreen extends StatefulWidget {
 
   final String assetPath;
 
+  /// Colors of the loading screen to keep up until the map is drawn; null
+  /// shows no loader.
+  final ({Color background, Color accent, Color track})? loader;
+
   const MapScreen({
     super.key,
     required this.gameId,
     this.focusProvinceId,
     this.introFlight = false,
     this.assetPath = defaultAssetPath,
+    this.loader,
   });
 
   @override
@@ -264,8 +270,10 @@ class _MapScreenState extends State<MapScreen>
     after.forEach((id, next) {
       final prevOwner = before[id]?.ownerId;
       final newOwner = next.ownerId;
-      if (prevOwner == null || newOwner == null) return;
+      if (prevOwner == null) return;
       if (prevOwner == newOwner || newOwner == _uid) return;
+      // My own abandon plays its own sweep.
+      if (newOwner == null && prevOwner == _uid) return;
       final old = players[prevOwner];
       if (old == null) return;
       _graceColors[id] = old.color.withAlpha(_ownerFillAlpha);
@@ -390,7 +398,7 @@ class _MapScreenState extends State<MapScreen>
   /// The pop-up text, 0..1.
   late final AnimationController _popupAnim = AnimationController(
     vsync: this,
-    duration: const Duration(milliseconds: 2000),
+    duration: const Duration(milliseconds: 2600),
   );
   _Popup? _popup;
 
@@ -452,9 +460,41 @@ class _MapScreenState extends State<MapScreen>
   /// camera zoom in a little so the animation can actually be seen.
   static const double _minTargetPx = 70;
 
+  // --- Loader ----------------------------------------------------------
+  /// Completes when the map is ready to be seen.
+  final Completer<void> _revealed = Completer<void>();
+  double _loadProgress = 0.75;
+  bool _loaderGone = false;
+
+  /// Waits for the map, the world's data and the first camera fit to be on
+  /// screen, then lets the loader fade out.
+  Future<void> _awaitReady() async {
+    if (widget.loader == null) {
+      _revealed.complete();
+      return;
+    }
+    const step = Duration(milliseconds: 50);
+    // Gives up after 12 s so a dead connection can't trap the player.
+    for (var i = 0; i < 240 && mounted; i++) {
+      if (_controller.loadError != null) break;
+      if (_controller.isLoaded && _dataReady.value && _fittedFor != null) {
+        break;
+      }
+      await Future<void>.delayed(step);
+    }
+    if (!mounted) return;
+    setState(() => _loadProgress = 1);
+    // Time for the map to be painted and the bar to fill.
+    await Future<void>.delayed(const Duration(milliseconds: 650));
+    await WidgetsBinding.instance.endOfFrame;
+    if (mounted) _revealed.complete();
+    if (mounted) setState(() {});
+  }
+
   @override
   void initState() {
     super.initState();
+    _awaitReady();
     _loadLogSeen();
     _notifs.start();
     _players.addListener(_onPlayersChanged);
@@ -683,6 +723,8 @@ class _MapScreenState extends State<MapScreen>
   /// land. Slower right after spawning.
   Future<void> _openingFlight() async {
     _openingFlightDone = true;
+    await _revealed.future; // don't fly behind the loader
+    if (!mounted) return;
     final spawned = widget.focusProvinceId != null || widget.introFlight;
     final id = widget.focusProvinceId;
     final target = id == null ? null : _controller.provinceById(id);
@@ -1395,6 +1437,132 @@ class _MapScreenState extends State<MapScreen>
     _endBattle();
   }
 
+  /// Asks first, then gives [target] up and plays the sweep in reverse.
+  Future<void> _abandon(Province target) async {
+    if (_battleRunning) return;
+    final power = (_provinceStates.value[target.id]?.troops ?? 0).floor();
+    final heirs = _myBorderingIds(target).length;
+    final message = power <= 0
+        ? 'It becomes neutral.'
+        : heirs == 0
+            ? 'It becomes neutral. Its $power power is lost.'
+            : 'It becomes neutral. Its $power power is split among '
+                '$heirs bordering ${heirs == 1 ? 'territory' : 'territories'}.';
+    final yes = await showDialog<bool>(
+      context: context,
+      builder: (context) => Dialog(
+        backgroundColor: ConqueraColors.surface,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+          side: BorderSide(color: ConqueraColors.divider),
+        ),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 340),
+          child: Padding(
+            padding: const EdgeInsets.all(ConqueraSpace.lg),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  'Abandon ${target.name}?',
+                  textAlign: TextAlign.center,
+                  style: ConqueraText.title.copyWith(fontSize: 20),
+                ),
+                const SizedBox(height: ConqueraSpace.sm),
+                Text(
+                  message,
+                  textAlign: TextAlign.center,
+                  style: ConqueraText.label,
+                ),
+                const SizedBox(height: ConqueraSpace.lg),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed: () => Navigator.pop(context, false),
+                        child: const Text('Cancel'),
+                      ),
+                    ),
+                    const SizedBox(width: ConqueraSpace.sm),
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed: () => Navigator.pop(context, true),
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: ConqueraColors.danger,
+                          side: BorderSide(color: ConqueraColors.danger),
+                        ),
+                        child: const Text('Abandon'),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    if (yes != true || !mounted || _battleRunning) return;
+
+    final me = _players.value[_uid];
+    final color = me?.color ?? ConqueraColors.accent;
+    final messenger = ScaffoldMessenger.of(context);
+    final mine = _myBorderingIds(target);
+
+    _controller.clearSelection();
+    _popupAnim.stop();
+    _popupAnim.value = 0;
+    _popup = null;
+    _fx.value = 0;
+    setState(() {
+      _colorOverrides = {target.id: Colors.transparent};
+      _frozenTroops = _snapshotTroops();
+      _hiddenIds = const {};
+      _battle = _battleView(
+        target: target,
+        fighterIds: mine,
+        defenderSupportIds: const [],
+        attackerColor: color,
+        defenderColor: ConqueraColors.muted,
+        outcome: BattleOutcome.abandoned,
+        showOutlines: false,
+      );
+    });
+    final pan = _panToTarget(target);
+
+    String? error;
+    try {
+      await _firestore.abandonProvince(
+        gameId: widget.gameId,
+        uid: _uid,
+        provinceId: target.id,
+        neighborIds: _controller.neighborsOf(target.id),
+      );
+    } on GameActionException catch (e) {
+      error = e.message;
+    } catch (e) {
+      debugPrint('Abandon failed: $e');
+      error = 'Something went wrong. Try again.';
+    }
+    await pan;
+    if (!mounted) return;
+    if (error != null) {
+      _endBattle();
+      messenger.showSnackBar(SnackBar(content: Text(error)));
+      return;
+    }
+
+    _fx.duration = const Duration(milliseconds: 1100);
+    await _fx.forward(from: 0);
+    if (!mounted) return;
+    setState(() => _frozenTroops = const {});
+    _showPopup(target, 'abandoned ', color, subject: me?.displayName);
+    await _popupAnim.forward(from: 0);
+    if (!mounted) return;
+    _endBattle();
+  }
+
   /// Barracks the player owns that could join an attack on [target]:
   /// candidate province id -> the player's bordering provinces it touches.
   /// (The battle re-checks this on the server side of the transaction.)
@@ -1822,6 +1990,35 @@ class _MapScreenState extends State<MapScreen>
     _popupAnim.value = 0;
     _popup = null;
     _fx.value = 0;
+
+    if (e.abandoned) {
+      final name = attacker?.displayName ?? 'A player';
+      setState(() {
+        _colorOverrides = {target.id: Colors.transparent};
+        _graceColors.remove(target.id);
+        _graceTimers.remove(target.id)?.cancel();
+        _hiddenIds = const {};
+        _battle = _battleView(
+          target: target,
+          fighterIds: e.fighterIds,
+          defenderSupportIds: const [],
+          attackerColor: attackerColor,
+          defenderColor: ConqueraColors.muted,
+          outcome: BattleOutcome.abandoned,
+          showOutlines: false,
+        );
+      });
+      if (_cameraFollowsBattles) await _panToTarget(target);
+      if (!mounted) return;
+      _fx.duration = const Duration(milliseconds: 1100);
+      await _fx.forward(from: 0);
+      if (!mounted) return;
+      _showPopup(target, 'abandoned ', attackerColor, subject: name);
+      await _popupAnim.forward(from: 0);
+      if (mounted) _endBattle();
+      return;
+    }
+
     _pulse.repeat(reverse: true);
     setState(() {
       // The live data already shows the result; keep the old owner's color
@@ -2854,10 +3051,11 @@ class _MapScreenState extends State<MapScreen>
     );
     // Fixed spot above the territory; only the opacity animates.
     const lift = 14.0;
-    const fade = 0.07; // ~140 ms in and out of the 2 s total
-    final opacity = t < fade
+    const fade = 0.22; // ~570 ms in and out of the 2.6 s total
+    final edge = t < fade
         ? t / fade
         : (t > 1 - fade ? (1 - t) / fade : 1.0);
+    final opacity = Curves.easeInOut.transform(edge.clamp(0.0, 1.0));
 
     return Stack(
       children: [
@@ -3445,6 +3643,12 @@ class _MapScreenState extends State<MapScreen>
                                 attackReadyAt: attackReadyAt,
                                 onAttack: () => _openAttack(selected),
                                 onClaim: () => _claim(selected),
+                                onAbandon: aimId == null &&
+                                        selectedState?.ownerId == _uid &&
+                                        selectedState?.hasBuilding == false &&
+                                        _ownedTerritories > 1
+                                    ? () => _abandon(selected)
+                                    : null,
                                 claimPrice:
                                     GameRules.claimCostFor(_ownedTerritories),
                                 claimAffordable: () =>
@@ -3524,6 +3728,25 @@ class _MapScreenState extends State<MapScreen>
               onQuit: _quit,
             ),
           ),
+          if (widget.loader case final loader? when !_loaderGone)
+            Positioned.fill(
+              child: AnimatedOpacity(
+                opacity: _revealed.isCompleted ? 0 : 1,
+                duration: const Duration(milliseconds: 350),
+                onEnd: () => setState(() => _loaderGone = true),
+                child: ColoredBox(
+                  color: loader.background,
+                  child: Center(
+                    child: LoadingRing(
+                      from: 0.75,
+                      progress: _loadProgress,
+                      color: loader.accent,
+                      track: loader.track,
+                    ),
+                  ),
+                ),
+              ),
+            ),
         ],
     );
   }
