@@ -124,7 +124,8 @@ void _dottedLine(Canvas canvas, Offset from, Offset to, double gap, Paint dot) {
 
 /// Road-marking dashes along [points]: white blocks with a faint edge so they
 /// read on any background. The spacing carries over the bends.
-void _dashedLine(Canvas canvas, List<Offset> points, double unit) {
+void _dashedLine(Canvas canvas, List<Offset> points, double unit,
+    [Color color = Colors.white, double flow = 0]) {
   if (unit <= 0) return;
   final path = Path()..moveTo(points.first.dx, points.first.dy);
   for (final p in points.skip(1)) {
@@ -136,16 +137,74 @@ void _dashedLine(Canvas canvas, List<Offset> points, double unit) {
     ..strokeWidth = unit * 0.2;
   final dash = Paint()
     ..style = PaintingStyle.stroke
-    ..color = Colors.white
+    ..color = color
     ..strokeWidth = unit * 0.13;
   for (final line in path.computeMetrics()) {
-    for (var d = 0.0; d < line.length; d += unit * 0.7) {
+    // [flow] (0..1) slides the dashes one spacing toward the far end.
+    for (var d = (flow - 1) * unit * 0.7; d < line.length; d += unit * 0.7) {
       final end = d + unit * 0.42;
+      if (end <= 0) continue;
       canvas.drawPath(
           line.extractPath(d - unit * 0.03, end + unit * 0.03), edge);
       canvas.drawPath(line.extractPath(d, end), dash);
     }
   }
+}
+
+/// The yellow route between two linked ports.
+class PortRoutePainter extends CustomPainter {
+  final List<Offset> points;
+  final double size;
+  final double wrapWidth;
+
+  /// Where closed chokepoints cut the route.
+  final List<Offset> crosses;
+
+  PortRoutePainter({
+    required this.points,
+    this.crosses = const [],
+    required this.flow,
+    required this.size,
+    this.wrapWidth = 0,
+  }) : super(repaint: flow);
+
+  /// Drives the dashes along the route.
+  final Animation<double> flow;
+
+  @override
+  void paint(Canvas canvas, Size canvasSize) {
+    if (points.length < 2) return;
+    final shifts = wrapWidth > 0
+        ? [-wrapWidth, 0.0, wrapWidth, wrapWidth * 2]
+        : [0.0];
+    for (final shift in shifts) {
+      canvas.save();
+      canvas.translate(shift, 0);
+      _dashedLine(canvas, points, size, GameRules.portColor, flow.value);
+      final r = size * 0.45;
+      for (final c in crosses) {
+        for (final (color, width) in [
+          (Colors.white, size * 0.34),
+          (ConqueraColors.danger, size * 0.2),
+        ]) {
+          final paint = Paint()
+            ..color = color
+            ..strokeWidth = width
+            ..strokeCap = StrokeCap.round;
+          canvas.drawLine(c + Offset(-r, -r), c + Offset(r, r), paint);
+          canvas.drawLine(c + Offset(-r, r), c + Offset(r, -r), paint);
+        }
+      }
+      canvas.restore();
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant PortRoutePainter old) =>
+      !listEquals(old.points, points) ||
+      !listEquals(old.crosses, crosses) ||
+      old.size != size ||
+      old.wrapWidth != wrapWidth;
 }
 
 /// Draws the ships where they are right now. [repaint] drives the movement,

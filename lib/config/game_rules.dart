@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'building_overrides.dart';
+import 'chokepoints.dart';
 import 'resources_v2.dart';
 import 'territory_types.dart';
 
@@ -27,6 +28,9 @@ enum BuildSite {
 
   /// High altitude territories only (see TerritoryTypes.mountainous).
   mountainous,
+
+  /// Territories on a major shipping chokepoint (see chokepoints.dart).
+  chokepoint,
 
   /// Only territories that a rule in building_overrides.dart explicitly
   /// allows (oil fields, diamond mines).
@@ -687,6 +691,49 @@ class GameRules {
         'attack on it, including a land attack.',
   );
 
+  static const BuildingDef port = BuildingDef(
+    id: 'port',
+    name: 'Port',
+    icon: Icons.warehouse,
+    cost: 300,
+    site: BuildSite.coastal,
+    useIcon: Icons.swap_horiz,
+    effect: 'Trades with another port',
+    details: 'Both players must press the yellow button and connect to each '
+        'other\'s port. Profit (up to 36 gold per hour) grows with how much '
+        'each side produces that the other lacks. Linking shows both sides '
+        'each other\'s production.',
+  );
+
+  static const BuildingDef chokepoint = BuildingDef(
+    id: 'chokepoint',
+    name: 'Chokepoint',
+    icon: Icons.traffic,
+    cost: 500,
+    site: BuildSite.chokepoint,
+    useIcon: Icons.tune,
+    effect: 'Taxes or blocks trade routes',
+    details: 'Press the button to set a tax on each trade link passing '
+        'through, or close the chokepoint so those links earn nothing.',
+  );
+
+  static const Color gateColor = Color(0xFF0F9D8A);
+  static const int maxTaxPercent = 50;
+
+  static const Color portColor = Color(0xFFD9A514);
+
+  /// Most a port can earn (36 gold per hour).
+  static const double portMaxGoldPerSec = 0.01;
+
+  /// Share of the balanced trade volume a port earns.
+  static const double portTradeShare = 0.6;
+
+  /// Extra profit per traded resource type after the first, and its limit.
+  static const double portVarietyStep = 0.05;
+  static const double portVarietyMax = 0.3;
+
+  static const Duration portCooldown = Duration(hours: 1);
+
   /// Boosts a bordering naval base: +100 navy capacity and +25% naval range
   /// per shipyard, counting at most [maxShipyards] of them. Can only be
   /// built next to a naval base of the same owner.
@@ -815,6 +862,8 @@ class GameRules {
   static const double missilePowerDamage = 20;
 
   static const List<BuildingDef> buildings = [
+    port,
+    chokepoint,
     goldMine,
     market,
     fishingHarbor,
@@ -855,6 +904,8 @@ class GameRules {
       switch (building.site) {
         case BuildSite.anywhere:
           break;
+        case BuildSite.chokepoint:
+          if (Chokepoint.at(provinceId) == null) return false;
         case BuildSite.coastal:
           if (!TerritoryTypes.isCoastal(provinceId)) return false;
         case BuildSite.archipelago:

@@ -3,6 +3,7 @@ import 'dart:math';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import '../config/chokepoints.dart';
 import '../models/province.dart';
 
 /// Works out which coasts a navy can really sail to. The map is drawn once
@@ -116,10 +117,103 @@ class SeaReach {
     };
   }
 
+  /// Countries whose land a trade route may cut through: canals (Suez,
+  /// Panama) and straits too narrow to stay open on the grid (Gibraltar,
+  /// Bosphorus, the Danish straits).
+  static const _passages = {
+    'EG', 'PA', 'ES', 'MA', 'TR', 'DK', 'SE', 'DJ', 'YE' //
+  };
+
+  late final Set<int> _canalCells = () {
+    final cells = <int>{};
+    for (final p in provinces) {
+      if (!_passages.contains(p.id.split('-').first)) continue;
+      final b = p.bounds;
+      final right = min(_width - 1, (b.right / _cell).ceil());
+      final bottom = min(_height - 1, (b.bottom / _cell).ceil());
+      for (var y = max(0, (b.top / _cell).floor()); y <= bottom; y++) {
+        for (var x = max(0, (b.left / _cell).floor()); x <= right; x++) {
+          final i = y * _width + x;
+          if (_land[i] == 1 &&
+              p.path.contains(
+                  ui.Offset((x + 0.5) * _cell, (y + 0.5) * _cell))) {
+            cells.add(i);
+          }
+        }
+      }
+    }
+    return cells;
+  }();
+
+  /// Points every half cell along [route], wrapped onto the map.
+  List<ui.Offset> _samples(List<ui.Offset> route) {
+    final out = <ui.Offset>[];
+    for (var i = 1; i < route.length; i++) {
+      final steps =
+          max(1, ((route[i] - route[i - 1]).distance / _cell * 2).ceil());
+      for (var k = 0; k <= steps; k++) {
+        final p = ui.Offset.lerp(route[i - 1], route[i], k / steps)!;
+        out.add(ui.Offset(p.dx % mapSize.width, p.dy));
+      }
+    }
+    return out;
+  }
+
+  bool _near(ui.Offset p, List<String> ids, int reach) {
+    for (final c in provinces) {
+      if (!ids.contains(c.id) ||
+          !c.bounds.inflate((reach + 1) * _cell).contains(p)) {
+        continue;
+      }
+      if (c.path.contains(p)) return true;
+      for (var r = 1; r <= reach; r++) {
+        for (var a = 0; a < 16; a++) {
+          if (c.path
+              .contains(p + ui.Offset.fromDirection(a * pi / 8, r * _cell))) {
+            return true;
+          }
+        }
+      }
+    }
+    return false;
+  }
+
+  /// Where each chokepoint on [route] is crossed, by chokepoint name.
+  Map<String, ui.Offset> chokesOn(List<ui.Offset> route) {
+    final samples = _samples(route);
+    final out = <String, ui.Offset>{};
+    for (final c in Chokepoint.all) {
+      final hits = [
+        for (final side in c.sides)
+          [for (final p in samples) if (_near(p, side, c.reach)) p],
+      ];
+      if (hits.any((h) => h.isEmpty)) continue;
+      if (hits.length == 1) {
+        out[c.name] = hits.first[hits.first.length ~/ 2];
+        continue;
+      }
+      // A strait: halfway between the closest points by its two shores.
+      var best = double.infinity;
+      for (final a in hits.first) {
+        for (final b in hits.last) {
+          final d = (a - b).distanceSquared;
+          if (d < best) {
+            best = d;
+            out[c.name] = (a + b) / 2;
+          }
+        }
+      }
+    }
+    return out;
+  }
+
   /// Points through open water from the shore of [from] to the shore of
   /// [to], or null if no sea joins them. The x values run on past the map
   /// edge when the route wraps round the world.
-  List<ui.Offset>? route(Province from, Province to) {
+  /// With [canals], it may also pass through the canals and straits above.
+  List<ui.Offset>? route(Province from, Province to, {bool canals = false}) {
+    bool blocked(int i) =>
+        _land[i] == 1 && !(canals && _canalCells.contains(i));
     final goals = _coastOf(to).toSet();
     if (goals.isEmpty) return null;
     final cost = <int, double>{};
@@ -144,16 +238,18 @@ class SeaReach {
           if ((dx == 0 && dy == 0) || ny < 0 || ny >= _height) continue;
           final nx = (x + dx + _width) % _width;
           final n = ny * _width + nx;
-          if (_land[n] == 1) continue;
+          if (blocked(n)) continue;
           if (dx != 0 &&
               dy != 0 &&
-              _land[y * _width + nx] == 1 &&
-              _land[ny * _width + x] == 1) {
+              blocked(y * _width + nx) &&
+              blocked(ny * _width + x)) {
             continue;
           }
           // Hugging the shore costs more, so ships keep some sea room.
           final shore = _sides(n).any((s) => _land[s] == 1) ? 2.0 : 1.0;
-          final d = c + (dx != 0 && dy != 0 ? 1.41421 : 1.0) * shore;
+          // Cutting through land costs more, so open water wins if close.
+          final toll = _land[n] == 1 ? 6.0 : shore;
+          final d = c + (dx != 0 && dy != 0 ? 1.41421 : 1.0) * toll;
           if (d >= (cost[n] ?? double.infinity)) continue;
           cost[n] = d;
           parent[n] = i;

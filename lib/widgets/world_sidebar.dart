@@ -10,7 +10,6 @@ import '../services/firestore_service.dart';
 import '../config/saved_world.dart';
 import '../screens/loading_screen.dart';
 import '../screens/settings_screen.dart';
-import '../screens/trade_screen.dart';
 import '../theme/conquera_theme.dart';
 import 'fade_route.dart';
 import 'feed_panels.dart';
@@ -301,20 +300,6 @@ class _PanelState extends State<_Panel> {
           onTap: () => setState(() => _view = _View.history),
         ),
         _Item(label: 'News', onTap: () => setState(() => _view = _View.log)),
-        _Item(
-          label: 'Trade',
-          onTap: () {
-            TradeScreen.show(
-              context,
-              gameId: widget.worldId,
-              myUid: widget.myUid,
-              players: widget.players,
-              provinces: widget.provinces,
-              provinceNames: widget.provinceNames,
-            );
-            widget.onClose();
-          },
-        ),
         _Item(label: 'How to play', onTap: widget.onOpenHowToPlay),
         _Item(
           label: 'Settings',

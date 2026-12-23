@@ -9,10 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../config/game_rules.dart';
 import '../models/player_state.dart';
 import '../models/province.dart';
-import '../models/trade_offer.dart';
-import '../services/firestore_service.dart' show GameActionException;
 import '../services/server_clock.dart';
-import '../services/trade_service.dart';
 import '../theme/conquera_theme.dart';
 
 Color _hex(String? hex) {
@@ -25,8 +22,6 @@ Color _hex(String? hex) {
 enum NotificationKind {
   invaded,
   missile,
-  tradeReceived,
-  tradeAccepted,
   overthrown,
 }
 
@@ -36,7 +31,7 @@ class GameNotification {
   final NotificationKind kind;
   final DateTime at;
 
-  /// The other player (attacker, trade sender, or the player who accepted).
+  /// The other player (the attacker).
   final String attackerId;
   final String? attackerName;
   final String? attackerColor;
@@ -51,16 +46,6 @@ class GameNotification {
   final String building;
   final bool intercepted;
 
-  /// Trades, from the creator's point of view: the creator gives
-  /// [giveProvinces] + [giveGold] and takes [takeProvinces] + [takeGold].
-  final List<String> giveProvinces;
-  final int giveGold;
-  final List<String> takeProvinces;
-  final int takeGold;
-
-  /// Trade offers only: when the offer stops being valid.
-  final DateTime? expiresAt;
-
   const GameNotification({
     required this.id,
     required this.kind,
@@ -72,21 +57,12 @@ class GameNotification {
     this.intercepted = false,
     this.attackerName,
     this.attackerColor,
-    this.giveProvinces = const [],
-    this.giveGold = 0,
-    this.takeProvinces = const [],
-    this.takeGold = 0,
-    this.expiresAt,
   });
-
-  bool get isTrade =>
-      kind == NotificationKind.tradeReceived ||
-      kind == NotificationKind.tradeAccepted;
 }
 
 // ───────────────────────── controller ─────────────────────────
 
-/// Collects invasions, missile hits and trade news for [uid], live. Unread
+/// Collects invasions, missile hits for [uid], live. Unread
 /// ones survive restarts until "Read all".
 class NotificationsController {
   /// TESTING ONLY: true shows your most recent items as unread, ignoring
@@ -105,8 +81,6 @@ class NotificationsController {
   DateTime? _readAt;
   List<GameNotification> _attacks = const [];
   List<GameNotification> _missiles = const [];
-  List<GameNotification> _offers = const [];
-  List<GameNotification> _accepted = const [];
   final List<StreamSubscription<dynamic>> _subs = [];
   bool _loaded = false;
   bool _disposed = false;
@@ -116,8 +90,6 @@ class NotificationsController {
   DocumentReference<Map<String, dynamic>> get _game =>
       FirebaseFirestore.instance.collection('games').doc(gameId);
 
-  static List<String> _ids(Object? v) =>
-      (v as List?)?.whereType<String>().toList() ?? const [];
 
   Future<void> start() async {
     final prefs = await SharedPreferences.getInstance();
@@ -196,74 +168,15 @@ class NotificationsController {
       }, onError: onError('Notifications missiles')),
     );
 
-    // Offers sent TO this player. An offer that gets accepted, declined,
-    // cancelled or expires leaves the collection, so its notification goes
-    // away with it.
-    _subs.add(
-      _game
-          .collection('deals')
-          .where('participants', arrayContains: uid)
-          .snapshots()
-          .listen((snap) {
-        _offers = [
-          for (final doc in snap.docs)
-            if (doc.data()['toId'] == uid && doc.data()['createdAt'] is Timestamp)
-              _fromOffer(TradeOffer.fromDoc(doc)),
-        ];
-        _rebuild();
-      }, onError: onError('Notifications offers')),
-    );
-
-    // Offers this player sent that the other side accepted.
-    _subs.add(
-      _game
-          .collection('tradeResults')
-          .where('fromId', isEqualTo: uid)
-          .snapshots()
-          .listen((snap) {
-        _accepted = [
-          for (final doc in snap.docs)
-            if (doc.data()['at'] is Timestamp)
-              GameNotification(
-                id: 'r_${doc.id}',
-                kind: NotificationKind.tradeAccepted,
-                at: (doc.data()['at'] as Timestamp).toDate(),
-                attackerId: doc.data()['toId'] as String? ?? '',
-                attackerName: doc.data()['toName'] as String?,
-                attackerColor: doc.data()['toColor'] as String?,
-                giveProvinces: _ids(doc.data()['giveProvinces']),
-                giveGold: (doc.data()['giveGold'] as num?)?.toInt() ?? 0,
-                takeProvinces: _ids(doc.data()['takeProvinces']),
-                takeGold: (doc.data()['takeGold'] as num?)?.toInt() ?? 0,
-              ),
-        ];
-        _rebuild();
-      }, onError: onError('Notifications trade results')),
-    );
   }
-
-  GameNotification _fromOffer(TradeOffer o) => GameNotification(
-        id: 't_${o.id}',
-        kind: NotificationKind.tradeReceived,
-        at: o.createdAt!,
-        attackerId: o.fromId,
-        attackerName: o.fromName,
-        attackerColor: o.fromColor,
-        giveProvinces: o.giveProvinces,
-        giveGold: o.giveGold,
-        takeProvinces: o.takeProvinces,
-        takeGold: o.takeGold,
-        expiresAt: o.expiresAt,
-      );
 
   void _rebuild() {
     if (!_loaded || _disposed) return;
     final readAt = _readAt!;
     final now = ServerClock.now();
     final list = [
-      for (final n in [..._attacks, ..._missiles, ..._offers, ..._accepted])
-        if (debugShowAll || n.at.isAfter(readAt))
-          if (n.expiresAt == null || n.expiresAt!.isAfter(now)) n,
+      for (final n in [..._attacks, ..._missiles])
+        if (debugShowAll || n.at.isAfter(readAt)) n,
     ]..sort((a, b) => a.at.compareTo(b.at));
     unread.value = list;
   }
@@ -404,12 +317,6 @@ class _NotificationsDialogState extends State<NotificationsDialog> {
   int _index = 0;
   bool _closing = false;
 
-  final TradeService _trades = TradeService();
-
-  /// Id of the notification whose accept/decline is running.
-  String? _busyId;
-  final Map<String, String> _errors = {};
-
   @override
   void initState() {
     super.initState();
@@ -470,35 +377,6 @@ class _NotificationsDialogState extends State<NotificationsDialog> {
   }
 
   String _nameOf(String id) => _province(id)?.name ?? id;
-
-  /// Accepts or declines the offer behind [n] (ids look like 't_<offerId>').
-  /// On success the offer leaves Firestore, so the slide disappears on its
-  /// own; a refusal (expired, gold, buildings...) is shown on the slide.
-  Future<void> _answer(GameNotification n, {required bool accept}) async {
-    if (_busyId != null || _closing) return;
-    setState(() {
-      _busyId = n.id;
-      _errors.remove(n.id);
-    });
-    final gameId = widget.controller.gameId;
-    final uid = widget.controller.uid;
-    final offerId = n.id.substring(2);
-    try {
-      if (accept) {
-        await _trades.acceptOffer(gameId: gameId, uid: uid, offerId: offerId);
-      } else {
-        await _trades.removeOffer(gameId: gameId, uid: uid, offerId: offerId);
-      }
-    } on GameActionException catch (e) {
-      if (mounted) setState(() => _errors[n.id] = e.message);
-    } catch (_) {
-      if (mounted) {
-        setState(() => _errors[n.id] = 'Something went wrong. Try again.');
-      }
-    } finally {
-      if (mounted) setState(() => _busyId = null);
-    }
-  }
 
   Future<void> _readAll() async {
     if (_closing) return;
@@ -588,16 +466,6 @@ class _NotificationsDialogState extends State<NotificationsDialog> {
                         province: _province(_items[i].targetId),
                         nameOf: _nameOf,
                         players: widget.players,
-                        busy: _busyId == _items[i].id,
-                        error: _errors[_items[i].id],
-                        onAccept: _items[i].kind ==
-                                NotificationKind.tradeReceived
-                            ? () => _answer(_items[i], accept: true)
-                            : null,
-                        onDecline: _items[i].kind ==
-                                NotificationKind.tradeReceived
-                            ? () => _answer(_items[i], accept: false)
-                            : null,
                       ),
                     ),
                   ),
@@ -683,11 +551,6 @@ class _Pamphlet extends StatelessWidget {
   final String Function(String id) nameOf;
   final ValueListenable<Map<String, PlayerState>> players;
 
-  /// Trade offers only: answer the offer right on the slide.
-  final VoidCallback? onAccept;
-  final VoidCallback? onDecline;
-  final bool busy;
-  final String? error;
 
   const _Pamphlet({
     super.key,
@@ -695,10 +558,6 @@ class _Pamphlet extends StatelessWidget {
     required this.province,
     required this.nameOf,
     required this.players,
-    this.onAccept,
-    this.onDecline,
-    this.busy = false,
-    this.error,
   });
 
   static const _months = [
@@ -718,14 +577,6 @@ class _Pamphlet extends StatelessWidget {
     if (d.inHours < 1) return '${d.inMinutes}m ago';
     if (d.inDays < 1) return '${d.inHours}h ago';
     return '${d.inDays}d ago';
-  }
-
-  String _left(DateTime end) {
-    final d = end.difference(ServerClock.now());
-    if (d.isNegative) return 'expired';
-    final h = d.inHours;
-    final m = d.inMinutes.remainder(60);
-    return h > 0 ? '${h}h ${m}m' : '${m < 1 ? 1 : m}m';
   }
 
   @override
@@ -754,10 +605,6 @@ class _Pamphlet extends StatelessWidget {
             tint = item.intercepted
                 ? ConqueraColors.success
                 : (building != null ? ConqueraColors.danger : null);
-          case NotificationKind.tradeReceived:
-            tint = ConqueraColors.accent;
-          case NotificationKind.tradeAccepted:
-            tint = ConqueraColors.success;
           case NotificationKind.overthrown:
             tint = ConqueraColors.danger;
         }
@@ -766,47 +613,25 @@ class _Pamphlet extends StatelessWidget {
           NotificationKind.invaded =>
             item.won ? ' annexed ' : ' failed to annex ',
           NotificationKind.missile => ' fired a missile at ',
-          NotificationKind.tradeReceived => ' sent you a trade offer',
-          NotificationKind.tradeAccepted => ' accepted your trade offer',
           NotificationKind.overthrown => ' overthrew you in ',
         };
 
-        final String? detail = destroyed
-            ? 'Destroyed ${building.name}'
-            : (kind == NotificationKind.tradeReceived && item.expiresAt != null)
-                ? 'Expires in ${_left(item.expiresAt!)}'
-                : null;
-        final detailColor = destroyed
-            ? ConqueraColors.danger
-            : ConqueraColors.muted;
+        final String? detail =
+            destroyed ? 'Destroyed ${building.name}' : null;
+        final detailColor =
+            destroyed ? ConqueraColors.danger : ConqueraColors.muted;
 
-        final tagIcon = item.isTrade
-            ? Icons.swap_horiz
-            : (kind == NotificationKind.overthrown
+        final tagIcon = (kind == NotificationKind.overthrown
                 ? Icons.local_fire_department
                 : (invasion ? Icons.flag : Icons.rocket_launch));
         final tagText = switch (kind) {
           NotificationKind.invaded => 'INVASION',
           NotificationKind.missile => 'MISSILE STRIKE',
-          NotificationKind.tradeReceived => 'TRADE OFFER',
-          NotificationKind.tradeAccepted => 'TRADE ACCEPTED',
           NotificationKind.overthrown => 'COUP',
         };
 
         final Widget art;
-        if (item.isTrade) {
-          // Creator gives give*; the receiver (you, on an offer) gets them.
-          final received = kind == NotificationKind.tradeReceived;
-          art = _TradeArt(
-            leftLabel: received ? 'YOU RECEIVE' : 'YOU GAVE',
-            leftNames: [for (final id in item.giveProvinces) nameOf(id)],
-            leftGold: item.giveGold,
-            rightLabel: received ? 'YOU GIVE' : 'YOU GOT',
-            rightNames: [for (final id in item.takeProvinces) nameOf(id)],
-            rightGold: item.takeGold,
-            accent: color,
-          );
-        } else if (province == null) {
+        if (province == null) {
           art = Center(
             child: Icon(tagIcon, size: 56, color: color),
           );
@@ -867,7 +692,7 @@ class _Pamphlet extends StatelessWidget {
                         children: [
                           TextSpan(text: name, style: TextStyle(color: color)),
                           TextSpan(text: title),
-                          if (!item.isTrade) TextSpan(text: territory),
+                          TextSpan(text: territory),
                         ],
                       ),
                     ),
@@ -892,63 +717,7 @@ class _Pamphlet extends StatelessWidget {
                         ),
                       ],
                     ),
-                    if (error != null) ...[
-                      const SizedBox(height: ConqueraSpace.sm),
-                      Text(
-                        error!,
-                        maxLines: 3,
-                        overflow: TextOverflow.ellipsis,
-                        style: ConqueraText.label.copyWith(
-                          color: ConqueraColors.danger,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ],
-                    if (onAccept != null && onDecline != null) ...[
-                      const SizedBox(height: ConqueraSpace.md),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: OutlinedButton(
-                              onPressed: busy ? null : onDecline,
-                              style: OutlinedButton.styleFrom(
-                                foregroundColor: ConqueraColors.danger,
-                                side: BorderSide(
-                                  color: busy
-                                      ? ConqueraColors.divider
-                                      : ConqueraColors.danger,
-                                ),
-                              ),
-                              child: const Text('Decline'),
-                            ),
-                          ),
-                          const SizedBox(width: ConqueraSpace.sm),
-                          Expanded(
-                            child: OutlinedButton(
-                              onPressed: busy ? null : onAccept,
-                              style: OutlinedButton.styleFrom(
-                                foregroundColor: ConqueraColors.success,
-                                side: BorderSide(
-                                  color: busy
-                                      ? ConqueraColors.divider
-                                      : ConqueraColors.success,
-                                ),
-                              ),
-                              child: busy
-                                  ? SizedBox(
-                                      width: 16,
-                                      height: 16,
-                                      child: CircularProgressIndicator(
-                                        strokeWidth: 2,
-                                        color: ConqueraColors.success,
-                                      ),
-                                    )
-                                  : const Text('Accept'),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
+
                   ],
                 ),
               ),
@@ -989,158 +758,6 @@ class _Tag extends StatelessWidget {
               letterSpacing: 1.0,
             ),
           ),
-        ],
-      ),
-    );
-  }
-}
-
-// ───────────────────────── trade details ─────────────────────────
-
-/// Two panels with an arrow between them: what moves each way.
-class _TradeArt extends StatelessWidget {
-  final String leftLabel;
-  final List<String> leftNames;
-  final int leftGold;
-  final String rightLabel;
-  final List<String> rightNames;
-  final int rightGold;
-  final Color accent;
-
-  const _TradeArt({
-    required this.leftLabel,
-    required this.leftNames,
-    required this.leftGold,
-    required this.rightLabel,
-    required this.rightNames,
-    required this.rightGold,
-    required this.accent,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(
-        ConqueraSpace.sm,
-        46,
-        ConqueraSpace.sm,
-        ConqueraSpace.sm,
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Expanded(
-            child: _TradeSide(
-              label: leftLabel,
-              names: leftNames,
-              gold: leftGold,
-              color: ConqueraColors.success,
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 4),
-            child: Center(
-              child: Icon(Icons.swap_horiz, size: 24, color: accent),
-            ),
-          ),
-          Expanded(
-            child: _TradeSide(
-              label: rightLabel,
-              names: rightNames,
-              gold: rightGold,
-              color: ConqueraColors.danger,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _TradeSide extends StatelessWidget {
-  final String label;
-  final List<String> names;
-  final int gold;
-  final Color color;
-
-  const _TradeSide({
-    required this.label,
-    required this.names,
-    required this.gold,
-    required this.color,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final empty = names.isEmpty && gold <= 0;
-    return Container(
-      padding: const EdgeInsets.all(ConqueraSpace.sm),
-      decoration: BoxDecoration(
-        color: ConqueraColors.surface,
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: color.withAlpha(150)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            label,
-            style: ConqueraText.label.copyWith(
-              color: color,
-              fontWeight: FontWeight.w700,
-              letterSpacing: 1.0,
-              fontSize: 11,
-            ),
-          ),
-          const SizedBox(height: ConqueraSpace.sm),
-          if (empty)
-            Text('Nothing', style: ConqueraText.label)
-          else
-            Expanded(
-              child: SingleChildScrollView(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    for (final n in names)
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 4),
-                        child: Row(
-                          children: [
-                            Icon(Icons.flag, size: 13, color: ConqueraColors.muted),
-                            const SizedBox(width: 4),
-                            Expanded(
-                              child: Text(
-                                n,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: ConqueraText.name.copyWith(fontSize: 15),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    if (gold > 0)
-                      Row(
-                        children: [
-                          Icon(
-                            Icons.monetization_on,
-                            size: 15,
-                            color: ConqueraColors.brass,
-                          ),
-                          const SizedBox(width: 4),
-                          Text(
-                            '$gold',
-                            style: ConqueraText.name.copyWith(
-                              fontSize: 15,
-                              color: ConqueraColors.brass,
-                            ),
-                          ),
-                        ],
-                      ),
-                  ],
-                ),
-              ),
-            ),
         ],
       ),
     );

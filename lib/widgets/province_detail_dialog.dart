@@ -1047,7 +1047,8 @@ enum _Category {
   economy('Economy'),
   surveillance('Surveillance'),
   defense('Defense'),
-  military('Military');
+  military('Military'),
+  trade('Trade');
 
   final String label;
   const _Category(this.label);
@@ -1067,6 +1068,7 @@ _Category _categoryOf(BuildingDef b) => switch (b.id) {
       'naval_base' ||
       'shipyard' =>
         _Category.military,
+      'port' || 'chokepoint' => _Category.trade,
       _ => _Category.production,
     };
 
@@ -1314,6 +1316,7 @@ class _BuildingInfoDialog extends StatelessWidget {
 
   String get _where => switch (building.site) {
         BuildSite.coastal => 'Coastal territories',
+        BuildSite.chokepoint => 'Major shipping chokepoints',
         BuildSite.archipelago => 'Island territories',
         BuildSite.mountainous => 'High altitude territories',
         BuildSite.producer => switch (building.id) {

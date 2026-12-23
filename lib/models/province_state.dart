@@ -79,6 +79,19 @@ class ProvinceState {
 
   final Fleet? fleet;
 
+  /// The port this port asked to trade with.
+  final String? portTo;
+
+  /// Until then this territory's port can't link (set on disconnecting).
+  final DateTime? portReadyAt;
+
+  /// Chokepoint settings: tax percent per link, and whether it is shut.
+  final Map<String, int> taxes;
+  final bool gateClosed;
+
+  /// Partners of a market or refinery here.
+  final int trades;
+
   const ProvinceState({
     required this.id,
     required this.ownerId,
@@ -89,6 +102,11 @@ class ProvinceState {
     this.buildingLastUsedAt,
     this.navy = 0,
     this.fleet,
+    this.portTo,
+    this.portReadyAt,
+    this.trades = 0,
+    this.taxes = const {},
+    this.gateClosed = false,
   });
 
   factory ProvinceState.fromDoc(DocumentSnapshot<Map<String, dynamic>> doc) {
@@ -98,6 +116,11 @@ class ProvinceState {
     final type = building is Map && building['type'] != 'mines'
         ? building['type'] as String?
         : null;
+    // Settings left by a previous owner are ignored.
+    final gate = type == 'chokepoint' &&
+            (building as Map)['by'] == data['ownerId']
+        ? building
+        : const {};
     final updated = data['troopsUpdatedAt'];
     final lastUsed = building is Map ? building['lastUsedAt'] : null;
     return ProvinceState(
@@ -112,6 +135,17 @@ class ProvinceState {
       buildingLastUsedAt: lastUsed is Timestamp ? lastUsed.toDate() : null,
       navy: (data['navy'] as num?)?.toDouble() ?? 0,
       fleet: Fleet.fromMap(data['fleet']),
+      // A request left by a previous owner is ignored.
+      portTo: type == 'port' && building['portBy'] == data['ownerId']
+          ? building['portTo'] as String?
+          : null,
+      taxes: {
+        for (final e in ((gate['taxes'] as Map?) ?? const {}).entries)
+          e.key as String: (e.value as num).toInt(),
+      },
+      gateClosed: gate['closed'] == true,
+      portReadyAt: (data['portReadyAt'] as Timestamp?)?.toDate(),
+      trades: building is Map ? (building['trades'] as num?)?.toInt() ?? 0 : 0,
     );
   }
 

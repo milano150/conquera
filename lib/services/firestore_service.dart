@@ -226,6 +226,13 @@ class FirestoreService {
     if (!forInsurgent && building['insurgent'] == true) return 0;
     final def = GameRules.buildingById(building['type'] as String? ?? '');
     if (def == null) return 0;
+    // A port earns whatever its trade link was last worth (see PortService).
+    if (def.id == 'port') {
+      return (building['portIncome'] as num?)?.toDouble() ?? 0;
+    }
+    if (def.id == 'chokepoint') {
+      return (building['chokeIncome'] as num?)?.toDouble() ?? 0;
+    }
     return def.incomeFor(
       (building['trades'] as num?)?.toInt() ?? 0,
       provinceId,

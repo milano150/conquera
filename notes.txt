@@ -17,19 +17,23 @@ beta 1.1
 beta 1.2
 
 - db to server approach
-- much larger map integration
+- much larger map integration /
+- economy storage buildings /
+b- better how to (dont be lazy)
 - cloud functions logic
 - complete performance revamp
 - google sign in auth
 - protection from old servers and offline servers
-- better insurgency
+b- better insurgency
 - better loading screen
 - more surveilance buildings
 - notification menu reordering
-- trade buildings
-- ADVANCED NAVY
+b- trade buildings
+b- ADVANCED NAVY
 - naval final touches, notifications, reroute timing, total timing, max power
 - maintanance fee instead of tax
+- income screen and player screen update
+- de ai-ify
 
 You can't stop people modifying an APK, so the fix is to make a modified one useless: the app loses permission to write game data, and only your server can.
 

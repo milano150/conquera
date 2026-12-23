@@ -39,6 +39,10 @@ import '../widgets/gold_amount.dart';
 import '../widgets/insurgency_panel.dart';
 import '../widgets/map_viewport.dart';
 import '../widgets/navy_menu.dart';
+import '../widgets/port_menu.dart';
+import '../widgets/choke_menu.dart';
+import '../config/chokepoints.dart';
+import '../services/port_service.dart';
 import '../painters/fleet_painter.dart';
 import '../services/water_spot.dart';
 import '../services/sea_reach.dart';
@@ -352,6 +356,10 @@ class _MapScreenState extends State<MapScreen>
   String? _navalBaseId;
 
   /// Runs only while a ship is moving; repaints the fleet layer alone.
+  late final AnimationController _portFlow = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 800),
+  );
   late final AnimationController _fleetAnim = AnimationController(
     vsync: this,
     duration: const Duration(seconds: 1),
@@ -463,6 +471,7 @@ class _MapScreenState extends State<MapScreen>
         _provincesLoaded = true;
         _dataReady.value = _playersLoaded;
         _maybeSyncInsurgentIncome();
+        _syncPorts(states);
       },
       onError: (Object e) => debugPrint('Provinces stream error: $e'),
     );
@@ -508,6 +517,7 @@ class _MapScreenState extends State<MapScreen>
     _maskCtl.dispose();
     _fleetTimer?.cancel();
     _fleetAnim.dispose();
+    _portFlow.dispose();
     _provincesSub?.cancel();
     _playersSub?.cancel();
     _eventsSub?.cancel();
@@ -1988,6 +1998,38 @@ class _MapScreenState extends State<MapScreen>
   /// The USE button beside Manage.
   void _useBuilding(Province province, ProvinceState? state) {
     if (_battleRunning || state == null || state.ownerId != _uid) return;
+    if (state.buildingType == 'chokepoint') {
+      showDialog<void>(
+        context: context,
+        builder: (_) => ChokeMenu(
+          gameId: widget.gameId,
+          uid: _uid,
+          gateId: province.id,
+          provinceNames: {
+            for (final p in _controller.provinces) p.id: p.name,
+          },
+          provinceStates: _provinceStates,
+          players: _players,
+        ),
+      );
+      return;
+    }
+    if (state.buildingType == 'port') {
+      showDialog<void>(
+        context: context,
+        builder: (_) => PortMenu(
+          gameId: widget.gameId,
+          uid: _uid,
+          portId: province.id,
+          provinceNames: {
+            for (final p in _controller.provinces) p.id: p.name,
+          },
+          provinceStates: _provinceStates,
+          players: _players,
+        ),
+      );
+      return;
+    }
     if (state.isNavalBase) {
       _openNavyMenu(province);
       return;
@@ -2139,13 +2181,14 @@ class _MapScreenState extends State<MapScreen>
 
   /// The sea route between two territories, or null while it is being worked
   /// out. An empty list means no sea joins them.
-  List<Offset>? _routeOf(Province base, Province target) {
-    final key = '${base.id}>${target.id}';
+  List<Offset>? _routeOf(Province base, Province target,
+      {bool canals = false}) {
+    final key = '${canals ? 'port:' : ''}${base.id}>${target.id}';
     final known = _routes[key];
     if (known == null && _routing.add(key)) {
       _sea().then((sea) {
         if (!mounted) return;
-        setState(() => _routes[key] = sea.route(base, target) ?? const []);
+        setState(() => _routes[key] = sea.route(base, target, canals: canals) ?? const []);
       }).catchError((Object e) {
         debugPrint('Sea route failed: $e');
       });
@@ -2188,6 +2231,90 @@ class _MapScreenState extends State<MapScreen>
             _inNavalRange(base.id, _controller.provinceById(id)!))
           id,
     };
+  }
+
+  final PortService _portService = PortService();
+  bool _syncingPorts = false;
+  bool _syncAgain = false;
+
+  /// Links whose route has been checked, and where each crosses a chokepoint.
+  final Set<String> _spotted = {};
+  final Map<String, Map<String, Offset>> _gateSpots = {};
+
+  /// Keeps the income of ports and chokepoints in step with the links. Covers
+  /// everything on a link the player is part of, so offline players are
+  /// updated too.
+  Future<void> _syncPorts(Map<String, ProvinceState> latest) async {
+    // Routes need the map: try again once it has loaded.
+    if (_controller.provinces.isEmpty) {
+      Future.delayed(const Duration(seconds: 2), () {
+        if (mounted) _syncPorts(latest);
+      });
+      return;
+    }
+    if (_syncingPorts) {
+      _syncAgain = true;
+      return;
+    }
+    _syncingPorts = true;
+    try {
+      do {
+        _syncAgain = false;
+        final states = _provinceStates.value;
+        final links = [
+          for (final s in states.values)
+            if (s.buildingType == 'port' &&
+                s.portTo != null &&
+                s.id.compareTo(s.portTo!) < 0 &&
+                PortService.connected(s, states))
+              s,
+        ];
+        if (links.any((s) => !_spotted.contains(PortService.keyOf(s)))) {
+          final sea = await _sea();
+          for (final s in links) {
+            final a = _controller.provinceById(s.id);
+            final b = _controller.provinceById(s.portTo!);
+            if (a == null || b == null) continue;
+            final route = _routes['port:${a.id}>${b.id}'] ??=
+                sea.route(a, b, canals: true) ?? const [];
+            final key = PortService.keyOf(s);
+            if (!_spotted.add(key)) continue;
+            final spots = sea.chokesOn(route);
+            _gateSpots[key] = spots;
+            PortService.passes[key] = spots.keys.toSet();
+          }
+          if (mounted) setState(() {});
+        }
+        if (!mounted) return;
+        final due = <String>{
+          for (final s in states.values)
+            if (s.ownerId == _uid &&
+                (s.buildingType == 'port' || s.buildingType == 'chokepoint'))
+              s.id,
+        };
+        for (final s in links) {
+          final gates = PortService.gatesOn(s, states);
+          final ids = [s.id, s.portTo!, for (final g in gates) g.id];
+          if (ids.any((id) => states[id]?.ownerId == _uid)) due.addAll(ids);
+        }
+        for (final id in due) {
+          final s = states[id]!;
+          final income = PortService.incomeOf(s, states);
+          if (income == null) continue;
+          await _portService.syncIncome(
+            gameId: widget.gameId,
+            uid: s.ownerId!,
+            portId: id,
+            income: income,
+            type: s.buildingType,
+          );
+        }
+      } while (_syncAgain && mounted);
+    } catch (e) {
+      debugPrint('Port sync failed: $e');
+    } finally {
+      _syncingPorts = false;
+    }
   }
 
   Future<void> _openNavyMenu(Province base) async {
@@ -2269,6 +2396,69 @@ class _MapScreenState extends State<MapScreen>
   /// Every fleet away from port. Other players' fleets show only when headed
   /// for your land or somewhere you can see. The route is drawn only while
   /// its naval base is selected.
+  /// The line to draw while a linked port of the player's (or its partner)
+  /// is selected. Empty otherwise.
+  List<Offset> _portRoute() {
+    final states = _provinceStates.value;
+    final port = states[_controller.selectedProvince?.id];
+    if (port == null ||
+        port.buildingType != 'port' ||
+        !PortService.connected(port, states)) {
+      return const [];
+    }
+    final other = states[port.portTo]!;
+    if (port.ownerId != _uid && other.ownerId != _uid) return const [];
+    // Same direction whichever end is selected.
+    final ids = [port.id, other.id]..sort();
+    final a = _controller.provinceById(ids.first);
+    final b = _controller.provinceById(ids.last);
+    if (a == null || b == null) return const [];
+    final found = _routeOf(a, b, canals: true);
+    if (found == null) return const []; // still being worked out
+    final width = _controller.mapSize.width;
+    Offset near(Offset p, Offset to) => width > 0
+        ? p - Offset(width * ((p.dx - to.dx) / width).round(), 0)
+        : p;
+    final start = found.isEmpty ? a.anchor : near(a.anchor, found.first);
+    final line = [
+      start,
+      ...found,
+      near(b.anchor, found.isEmpty ? start : found.last),
+    ];
+    // Flow away from the selected port.
+    return a.id == port.id ? line : line.reversed.toList();
+  }
+
+  PortRoutePainter _portPainter(double size, double wrapWidth) {
+    final points = _portRoute();
+    // Only tick while there is a line to move.
+    if (points.isEmpty) {
+      _portFlow.stop();
+    } else if (!_portFlow.isAnimating) {
+      _portFlow.repeat();
+    }
+    return PortRoutePainter(
+      points: points,
+      crosses: points.isEmpty ? const [] : _portCrosses(),
+      flow: _portFlow,
+      size: size,
+      wrapWidth: wrapWidth,
+    );
+  }
+
+  /// Where the selected port's route is cut by a closed chokepoint.
+  List<Offset> _portCrosses() {
+    final states = _provinceStates.value;
+    final port = states[_controller.selectedProvince?.id];
+    if (port == null || port.portTo == null) return const [];
+    final spots = _gateSpots[PortService.keyOf(port)];
+    return [
+      for (final g in PortService.gatesOn(port, states))
+        if (g.gateClosed && spots?[Chokepoint.at(g.id)?.name] != null)
+          spots![Chokepoint.at(g.id)!.name]!,
+    ];
+  }
+
   List<FleetVoyage> _fleetVoyages(double size) {
     final now = ServerClock.now();
     final width = _controller.mapSize.width;
@@ -3045,6 +3235,17 @@ class _MapScreenState extends State<MapScreen>
                                       child: RepaintBoundary(
                                         child: CustomPaint(
                                           size: sceneSize,
+                                          painter: _portPainter(
+                                            _iconPxAtMinZoom / baseScale,
+                                            mapSize.width,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                    IgnorePointer(
+                                      child: RepaintBoundary(
+                                        child: CustomPaint(
+                                          size: sceneSize,
                                           painter: FleetPainter(
                                             voyages: _fleetVoyages(
                                                 _iconPxAtMinZoom / baseScale),
@@ -3256,9 +3457,14 @@ class _MapScreenState extends State<MapScreen>
                                         selectedState!.buildingType,
                                       )?.useIcon
                                     : null,
-                                useColor: selectedState?.isNavalBase == true
-                                    ? GameRules.navyColor
-                                    : ConqueraColors.danger,
+                                useColor: selectedState?.buildingType == 'port'
+                                    ? GameRules.portColor
+                                    : selectedState?.buildingType ==
+                                            'chokepoint'
+                                        ? GameRules.gateColor
+                                        : selectedState?.isNavalBase == true
+                                        ? GameRules.navyColor
+                                        : ConqueraColors.danger,
                                 useReadyAt: selectedState?.isNavalBase == true
                                     ? null
                                     : selectedState?.missileReadyAt,
@@ -3268,7 +3474,10 @@ class _MapScreenState extends State<MapScreen>
                                         0
                                     ? _missileCostOf(selected.id)
                                     : null,
-                                useEnabled: selectedState?.isNavalBase == true
+                                useEnabled: selectedState?.isNavalBase == true ||
+                                        selectedState?.buildingType == 'port' ||
+                                        selectedState?.buildingType ==
+                                            'chokepoint'
                                     ? true
                                     : (_players.value[_uid]
                                                 ?.goldAt(ServerClock.now()) ??
