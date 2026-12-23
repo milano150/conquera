@@ -37,6 +37,10 @@ class ProvinceState {
   factory ProvinceState.fromDoc(DocumentSnapshot<Map<String, dynamic>> doc) {
     final data = doc.data() ?? const <String, dynamic>{};
     final building = data['building'];
+    // Mines were removed from the game: old ones count as empty land.
+    final type = building is Map && building['type'] != 'mines'
+        ? building['type'] as String?
+        : null;
     final updated = data['troopsUpdatedAt'];
     final lastUsed = building is Map ? building['lastUsedAt'] : null;
     return ProvinceState(
@@ -44,10 +48,10 @@ class ProvinceState {
       ownerId: data['ownerId'] as String?,
       troops: (data['troops'] as num?)?.toDouble() ?? 0,
       troopsUpdatedAt: updated is Timestamp ? updated.toDate() : null,
-      buildingType:
-          building is Map ? (building['type'] as String? ?? 'none') : 'none',
-      buildingLevel:
-          building is Map ? (building['level'] as num?)?.toInt() ?? 0 : 0,
+      buildingType: type ?? 'none',
+      buildingLevel: building is Map && type != null
+          ? (building['level'] as num?)?.toInt() ?? 0
+          : 0,
       buildingLastUsedAt: lastUsed is Timestamp ? lastUsed.toDate() : null,
       navy: (data['navy'] as num?)?.toDouble() ?? 0,
     );

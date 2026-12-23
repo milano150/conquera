@@ -58,6 +58,9 @@ class UpdateEntry {
   /// destroyed, [provinceId] the silo that fired).
   final double powerRemoved;
 
+  /// Attacks: gold the attacker took with the annexed territory.
+  final double loot;
+
   const UpdateEntry({
     required this.id,
     required this.type,
@@ -75,6 +78,7 @@ class UpdateEntry {
     this.provinceId = '',
     this.buildingId = '',
     this.powerRemoved = 0,
+    this.loot = 0,
   });
 
   factory UpdateEntry.fromDoc(DocumentSnapshot<Map<String, dynamic>> doc) {
@@ -106,6 +110,7 @@ class UpdateEntry {
       provinceId: d['provinceId'] as String? ?? '',
       buildingId: d['buildingId'] as String? ?? '',
       powerRemoved: (d['powerRemoved'] as num?)?.toDouble() ?? 0,
+      loot: (d['loot'] as num?)?.toDouble() ?? 0,
     );
   }
 }

@@ -64,8 +64,14 @@ class HowToPlayScreen extends StatelessWidget {
           'shows everything inside its range.',
     ),
     (
+      'Gold and plunder',
+      'Your gold is split evenly across your territories. Annexing one takes '
+          'the gold stored in it, and its building. A treasury holds half of '
+          'your gold and a vault holds all of it.',
+    ),
+    (
       'Defending',
-      'A fortress makes a territory 50% harder to invade. Mines are a hidden one-use trap that kills every troop of an attack on them. A dome blocks missiles aimed at its territory and its neighbors. A wall triples '
+      'A fortress makes a territory 50% harder to invade. A dome blocks missiles aimed at its territory and its neighbors, and missiles cannot destroy walls or fortresses. A wall triples '
           'its power when invaded, but a territory with a wall cannot '
           'attack or claim, so walls suit borders you only want to hold.',
     ),

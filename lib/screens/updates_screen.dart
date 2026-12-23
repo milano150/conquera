@@ -323,7 +323,8 @@ class _UpdatesScreenState extends State<UpdatesScreen> {
         : null;
     final outcome = e.won
         ? '${_province(e.targetId)} was annexed'
-            '${e.targetBuilding != 'none' ? ' and its ${_building(e.targetBuilding)} destroyed' : ''}.'
+            '${e.targetBuilding != 'none' ? ' with its ${_building(e.targetBuilding)}' : ''}.'
+            '${e.loot >= 1 ? ' ${e.loot.floor()} gold ${mine ? 'taken' : 'lost'}.' : ''}'
         : '${_province(e.targetId)} held.';
 
     return [

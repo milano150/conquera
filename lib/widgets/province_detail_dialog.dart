@@ -1123,6 +1123,7 @@ class _PickerField extends StatelessWidget {
 
 enum _Category {
   production('Production'),
+  economy('Economy'),
   surveillance('Surveillance'),
   defense('Defense'),
   military('Military');
@@ -1133,10 +1134,15 @@ enum _Category {
 
 _Category _categoryOf(BuildingDef b) => switch (b.id) {
       'watchtower' || 'radar' || 'high_altitude_radar' => _Category.surveillance,
-      'fortress' || 'wall' || 'mines' || 'dome' => _Category.defense,
+      'fortress' ||
+      'wall' ||
+      'dome' =>
+        _Category.defense,
+      'treasury' || 'vault' => _Category.economy,
       'barracks' ||
       'missile_silo' ||
       'missile_arsenal' ||
+      'range_booster' ||
       'naval_base' ||
       'shipyard' =>
         _Category.military,

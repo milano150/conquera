@@ -617,14 +617,11 @@ class _MapScreenState extends State<MapScreen>
     _configureCamera(viewport);
     final scale = _minScaleFor(viewport);
 
-    // Start on the player's own land if we know where it is, otherwise on
-    // Africa. A player who just spawned starts zoomed out on Africa and
-    // then flies in slowly to their country (see _spawnFlight).
-    final justSpawned =
-        (widget.focusProvinceId != null || widget.introFlight) &&
-            !_spawnFlightDone;
+    // The first time, start zoomed out on Africa and then fly to the
+    // player's land (see _openingFlight). Later refits stay on their land.
+    final opening = !_openingFlightDone;
     final focus = _zoneRect?.center ??
-        (justSpawned ? null : _homePoint()) ??
+        (opening ? null : _homePoint()) ??
         _africaRect()?.center ??
         map.center(Offset.zero);
 
@@ -635,28 +632,34 @@ class _MapScreenState extends State<MapScreen>
       ..translate(dx, dy)
       ..scale(scale);
     _fittedFor = viewport;
-    if (justSpawned) _spawnFlight();
+    if (opening) _openingFlight();
     // A returning insurgent: set up the hideout view once the map and the
     // screen size are known.
     WidgetsBinding.instance.addPostFrameCallback((_) => _onPlayersChanged());
   }
 
-  bool _spawnFlightDone = false;
+  bool _openingFlightDone = false;
 
-  /// After spawning: a slow pan and zoom from the world view to the
-  /// player's starting country.
-  Future<void> _spawnFlight() async {
-    _spawnFlightDone = true;
+  /// On entering the world: the eye button's pan and zoom to the player's
+  /// land. Slower right after spawning.
+  Future<void> _openingFlight() async {
+    _openingFlightDone = true;
+    final spawned = widget.focusProvinceId != null || widget.introFlight;
     final id = widget.focusProvinceId;
     final target = id == null ? null : _controller.provinceById(id);
     if (target == null) {
-      // Opened from the countdown: wait to learn which land is ours.
+      // Wait to learn which land is ours.
       for (var i = 0; i < 100 && mounted && !_dataReady.value; i++) {
         await Future<void>.delayed(const Duration(milliseconds: 100));
       }
       await Future<void>.delayed(const Duration(milliseconds: 900));
-      if (mounted) {
-        await _zoomToEmpire(duration: const Duration(milliseconds: 3000));
+      // Hiding insurgents get their own flight into the hideout.
+      if (mounted &&
+          _zoneHostId == null &&
+          _players.value[_uid]?.insurgentIn == null) {
+        await _zoomToEmpire(
+          duration: Duration(milliseconds: spawned ? 3000 : 850),
+        );
       }
       return;
     }
@@ -2032,11 +2035,17 @@ class _MapScreenState extends State<MapScreen>
     ]);
   }
 
-  /// Missile range of the silo in [siloId], widened by a bordering arsenal.
-  double _missileFraction(String siloId) => GameRules.missileRadiusWith(
-        _provinceStates.value[siloId]?.buildingType ?? '',
-        _arsenalsAround(siloId),
-      );
+  /// Missile range of the silo in [siloId], widened by a bordering booster.
+  double _missileFraction(String siloId) {
+    final silo = _provinceStates.value[siloId];
+    final boosted = silo != null &&
+        _controller.neighborsOf(siloId).any((n) {
+          final s = _provinceStates.value[n];
+          return s?.ownerId == silo.ownerId &&
+              s?.buildingType == GameRules.rangeBooster.id;
+        });
+    return GameRules.missileRadiusWith(silo?.buildingType ?? '', boosted);
+  }
 
   /// Gold one missile from the silo in [siloId] costs.
   int _missileCostOf(String siloId) =>

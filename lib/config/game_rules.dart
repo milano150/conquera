@@ -542,21 +542,6 @@ class GameRules {
         'can no longer send troops to attacks or claims.',
   );
 
-  /// One-use trap: wipes out every troop of an attack on this territory.
-  /// Radars and watchtowers can't see it.
-  static const BuildingDef mines = BuildingDef(
-    id: 'mines',
-    name: 'Mines',
-    icon: Icons.dangerous,
-    cost: 90,
-    isTrap: true,
-    hiddenFromScouting: true,
-    effect: 'One-use trap, hidden',
-    details: 'A hidden trap. When an enemy attacks this territory, every troop '
-        'that took part in the attack is killed, the attack fails and the '
-        'mines are used up. Radars and watchtowers cannot see them.',
-  );
-
   /// Blocks missiles aimed at this territory or any bordering one.
   static const BuildingDef dome = BuildingDef(
     id: 'dome',
@@ -607,6 +592,57 @@ class GameRules {
         'territories. Select it on the map to see the range.',
   );
 
+  /// Keeps half of the owner's gold in this territory (see [lootFor]).
+  static const BuildingDef treasury = BuildingDef(
+    id: 'treasury',
+    name: 'Treasury',
+    icon: Icons.account_balance,
+    cost: 150,
+    effect: 'Stores 50% of your gold',
+    details: 'Half of your gold is stored here, and the other half is split '
+        'across your other territories. Whoever annexes a territory takes '
+        'the gold in it.',
+  );
+
+  /// Keeps all of the owner's gold in this territory (see [lootFor]).
+  static const BuildingDef vault = BuildingDef(
+    id: 'vault',
+    name: 'Vault',
+    icon: Icons.lock,
+    cost: 300,
+    effect: 'Stores 100% of your gold',
+    details: 'All of your gold is stored here, so your other territories '
+        'hold none. Whoever annexes this one takes it all, so defend it well.',
+  );
+
+  /// Gold the attacker takes on annexing one territory from a player who has
+  /// [gold] spread over [territories] territories, [vaults] of them with a
+  /// vault and [treasuries] with a treasury. [buildingType] is the annexed
+  /// territory's building. Normally the gold is split evenly. Treasuries
+  /// share half of it and the rest is split over the other territories.
+  /// Vaults share all of it (and override treasuries).
+  static double lootFor({
+    required double gold,
+    required int territories,
+    required String buildingType,
+    required int vaults,
+    required int treasuries,
+  }) {
+    if (gold <= 0) return 0;
+    if (vaults > 0) {
+      return buildingType == vault.id ? gold / vaults : 0;
+    }
+    final n = territories < 1 ? 1 : territories;
+    if (treasuries > 0) {
+      final others = n - treasuries;
+      if (buildingType == treasury.id) {
+        return (others > 0 ? gold / 2 : gold) / treasuries;
+      }
+      return others > 0 ? gold / 2 / others : 0;
+    }
+    return gold / n;
+  }
+
   static const BuildingDef barracks = BuildingDef(
     id: 'barracks',
     name: 'Barracks',
@@ -624,12 +660,12 @@ class GameRules {
     name: 'Missile silo',
     icon: Icons.rocket_launch,
     cost: 350,
-    missileRadius: 0.09,
+    missileRadius: 0.03375,
     useIcon: Icons.gps_fixed,
     effect: 'Fires missiles in range',
     details: 'Fires a missile at an enemy territory inside its range for 150 '
         'gold (90 minute cooldown per silo). A hit destroys the building there '
-        'and removes 20 power. Select the silo on the map to see the range.',
+        '(walls and fortresses survive) and removes 20 power. Select the silo on the map to see the range.',
   );
 
   /// Fires the base's navy at coastal enemy territories inside its range.
@@ -717,20 +753,32 @@ class GameRules {
     icon: Icons.inventory_2,
     cost: 270,
     requiresNeighbor: {'missile_silo'},
-    effect: 'Boosts a bordering missile silo',
+    effect: 'Cheaper missiles next door',
+    details: 'Must be built next to one of your missile silos. Cuts the cost '
+        'of each missile from 150 to 100 gold for that silo. Only 1 counts '
+        'per silo.',
+  );
+
+  /// Widens the range of a bordering missile silo.
+  static const BuildingDef rangeBooster = BuildingDef(
+    id: 'range_booster',
+    name: 'Range booster',
+    icon: Icons.track_changes,
+    cost: 200,
+    requiresNeighbor: {'missile_silo'},
+    effect: 'Longer missile range',
     details: 'Must be built next to one of your missile silos. Adds 50% '
-        'missile range and cuts the cost of each missile by 30% for that '
-        'silo. Only 1 counts per silo, more have no extra effect.',
+        'missile range to that silo. Only 1 counts per silo.',
   );
 
   /// Arsenals that count for one missile silo.
   static const int maxArsenals = 1;
 
-  /// Extra missile range per arsenal, as a share of the silo's range.
-  static const double arsenalRangeBonus = 0.5;
+  /// Extra missile range from a bordering range booster.
+  static const double rangeBoost = 0.5;
 
-  /// Share of the missile price an arsenal takes off.
-  static const double arsenalCostDiscount = 0.3;
+  /// Gold one missile costs next to an arsenal.
+  static const int arsenalMissileCost = 100;
 
   /// Arsenals among [neighborTypes] (building types of the bordering
   /// territories the silo's owner holds), capped at [maxArsenals].
@@ -739,16 +787,15 @@ class GameRules {
           ? maxArsenals
           : neighborTypes.where((t) => t == 'missile_arsenal').length;
 
-  /// Missile range (fraction of map width) of [buildingType] with
-  /// [arsenals] bordering arsenals.
-  static double missileRadiusWith(String buildingType, int arsenals) =>
-      missileRadiusOf(buildingType) *
-      (1 + arsenalRangeBonus * arsenals.clamp(0, maxArsenals));
+  /// Silo range, wider when a range booster borders it ([boosted]).
+  static double missileRadiusWith(String buildingType, bool boosted) =>
+      missileRadiusOf(buildingType) * (boosted ? 1 + rangeBoost : 1);
 
   /// Gold one missile costs with [arsenals] bordering arsenals.
-  static int missileCostWith(int arsenals) => (missileCost *
-          (1 - arsenalCostDiscount * arsenals.clamp(0, maxArsenals)))
-      .round();
+  static int missileCostWith(int arsenals) =>
+      arsenals > 0 && arsenalMissileCost < missileCost
+          ? arsenalMissileCost
+          : missileCost;
 
   /// Gold a missile launch costs.
   static int get missileCost => _n('missileCost', 150).round();
@@ -773,7 +820,6 @@ class GameRules {
     silverMine,
     fortress,
     wall,
-    mines,
     dome,
     watchtower,
     radar,
@@ -783,6 +829,9 @@ class GameRules {
     navalBase,
     shipyard,
     missileArsenal,
+    rangeBooster,
+    treasury,
+    vault,
   ];
 
   /// True if [building] may be built in the province [provinceId], which

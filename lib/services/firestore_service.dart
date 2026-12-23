@@ -244,6 +244,7 @@ class FirestoreService {
     required String? fromOwner,
     required String toOwner,
     String capturedBuildingType = 'none',
+    bool keepsBuilding = false,
   }) {
     var gain = 0.0;
     var loss = 0.0;
@@ -266,6 +267,12 @@ class FirestoreService {
           tx.update(snap.reference, {'building.trades': trades - 1});
           loss += def.incomeFor(trades, snap.id) -
               def.incomeFor(trades - 1, snap.id);
+        } else if (keepsBuilding &&
+            owner == toOwner &&
+            def.suppliedBy.contains(capturedBuildingType)) {
+          tx.update(snap.reference, {'building.trades': trades + 1});
+          gain += def.incomeFor(trades + 1, snap.id) -
+              def.incomeFor(trades, snap.id);
         }
         continue;
       }
@@ -347,7 +354,10 @@ class FirestoreService {
 
   String _buildingTypeOf(Map<String, dynamic>? provinceData) {
     final building = provinceData?['building'];
-    return building is Map ? (building['type'] as String? ?? 'none') : 'none';
+    final type =
+        building is Map ? (building['type'] as String? ?? 'none') : 'none';
+    // Mines were removed from the game: old ones count as empty land.
+    return type == 'mines' ? 'none' : type;
   }
 
   String _nameOf(DocumentSnapshot<Map<String, dynamic>>? snap) =>
@@ -370,6 +380,71 @@ class FirestoreService {
       ...data,
       'at': FieldValue.serverTimestamp(),
     });
+  }
+
+  /// Ids of [ownerId]'s territories that hold a treasury or a vault. Queried
+  /// before a transaction (which can't run queries) and re-read inside it.
+  Future<List<String>> _storageIds(String gameId, String? ownerId) async {
+    if (ownerId == null) return const [];
+    final docs =
+        await _provincesRef(gameId).where('ownerId', isEqualTo: ownerId).get();
+    return [
+      for (final doc in docs.docs)
+        if (_buildingTypeOf(doc.data()) == GameRules.treasury.id ||
+            _buildingTypeOf(doc.data()) == GameRules.vault.id)
+          doc.id,
+    ];
+  }
+
+  /// Gold that moves to the attacker when [target] is annexed from the player
+  /// in [victimSnap]. [storage] are the re-read [_storageIds] documents.
+  double _lootOf({
+    required DocumentSnapshot<Map<String, dynamic>>? victimSnap,
+    required DocumentSnapshot<Map<String, dynamic>> target,
+    required Iterable<DocumentSnapshot<Map<String, dynamic>>> storage,
+    required DateTime now,
+  }) {
+    if (victimSnap == null || !victimSnap.exists) return 0;
+    final types = <String, String>{
+      for (final snap in [...storage, target])
+        if (snap.exists && snap.data()?['ownerId'] == victimSnap.id)
+          snap.id: _buildingTypeOf(snap.data()),
+    };
+    return GameRules.lootFor(
+      gold: PlayerState.fromDoc(victimSnap).goldAt(now),
+      territories: _ownedCount(victimSnap),
+      buildingType: _buildingTypeOf(target.data()),
+      vaults: types.values.where((t) => t == GameRules.vault.id).length,
+      treasuries: types.values.where((t) => t == GameRules.treasury.id).length,
+    );
+  }
+
+  /// The building on an annexed province as its new owner [uid] gets it, and
+  /// what it earns them. A market or refinery recounts its partners among the
+  /// bordering provinces. A building an insurgent hid there is lost.
+  ({Map<String, dynamic> building, double income}) _handOver(
+    Map<String, dynamic>? provinceData,
+    String provinceId,
+    Iterable<DocumentSnapshot<Map<String, dynamic>>> neighborSnaps,
+    String uid,
+  ) {
+    final old = provinceData?['building'];
+    final def = GameRules.buildingById(_buildingTypeOf(provinceData));
+    if (old is! Map || old['insurgent'] == true || def == null) {
+      return (building: {'type': 'none', 'level': 0}, income: 0);
+    }
+    final building = Map<String, dynamic>.from(old);
+    var trades = 0;
+    if (def.tradesWithNeighbors) {
+      trades = neighborSnaps
+          .where((snap) =>
+              snap.exists &&
+              snap.data()?['ownerId'] == uid &&
+              def.countsAsPartner(_buildingTypeOf(snap.data())))
+          .length;
+      building['trades'] = trades;
+    }
+    return (building: building, income: def.incomeFor(trades, provinceId));
   }
 
   /// The fields to write when a player's income changes: gold is settled
@@ -788,6 +863,9 @@ class FirestoreService {
       if (gold < missilePrice) return 'Not enough gold.';
 
       final hitBuilding = _buildingTypeOf(target);
+      // Walls and fortresses withstand missiles; only the power is lost.
+      final survives = GameRules.defenseMultiplier(hitBuilding) > 1;
+      final destroyed = survives ? 'none' : hitBuilding;
       if (shielded) {
         // The missile is spent and intercepted: gold and reload time are
         // paid, the target is untouched.
@@ -844,7 +922,7 @@ class FirestoreService {
       tx.update(targetRef, {
         'troops': left,
         'troopsUpdatedAt': FieldValue.serverTimestamp(),
-        'building': {'type': 'none', 'level': 0},
+        if (!survives) 'building': {'type': 'none', 'level': 0},
       });
       tx.update(
         attackerRef,
@@ -875,7 +953,7 @@ class FirestoreService {
         'defenderId': victimId,
         'targetId': targetId,
         'provinceId': siloId,
-        'targetBuilding': hitBuilding,
+        'targetBuilding': destroyed,
         'powerRemoved': troops - left,
         'at': FieldValue.serverTimestamp(),
       };
@@ -888,7 +966,7 @@ class FirestoreService {
         'defenderId': victimId,
         'fromId': siloId,
         'targetId': targetId,
-        'building': hitBuilding,
+        'building': destroyed,
         'at': FieldValue.serverTimestamp(),
       });
       return null;
@@ -1025,6 +1103,10 @@ class FirestoreService {
         if (id != targetId) _provincesRef(gameId).doc(id),
     ];
 
+    final victimId =
+        (await targetRef.get()).data()?['ownerId'] as String?;
+    final storageIds = await _storageIds(gameId, victimId);
+
     AttackResult? result;
     String? error;
     final attackerRows = <Map<String, dynamic>>[];
@@ -1050,6 +1132,11 @@ class FirestoreService {
       if (defenderId != null && defenderId != uid) {
         defenderRef = _playerRef(gameId, defenderId);
         defenderSnap = await tx.get(defenderRef);
+      }
+
+      final storageSnaps = <DocumentSnapshot<Map<String, dynamic>>>[];
+      for (final id in storageIds) {
+        storageSnaps.add(await tx.get(_provincesRef(gameId).doc(id)));
       }
 
       if (!attackerSnap.exists) {
@@ -1103,6 +1190,14 @@ class FirestoreService {
 
       final attackedAt = Timestamp.fromDate(now);
       final stamp = FieldValue.serverTimestamp();
+      final loot = won
+          ? _lootOf(
+              victimSnap: defenderSnap,
+              target: targetSnap,
+              storage: storageSnaps,
+              now: now,
+            )
+          : 0.0;
 
       if (won) {
         final leftover = attackerPower - defenderPower;
@@ -1117,28 +1212,32 @@ class FirestoreService {
           'target': true,
         });
 
-        final hadBuilding = _buildingTypeOf(targetData) != 'none';
         final incomeDelta = _buildingIncomeOf(targetData, targetId);
+        // The building survives, under new management.
+        final taken = _handOver(targetData, targetId, borderSnaps, uid);
         final shift = _shiftTrades(
           tx,
           borderSnaps,
           fromOwner: defenderId,
           toOwner: uid,
           capturedBuildingType: _buildingTypeOf(targetData),
+          keepsBuilding: taken.building['type'] != 'none',
         );
         tx.update(targetRef, {
           'ownerId': uid,
           'troops': annexedTroops,
           'troopsUpdatedAt': stamp,
           'navy': 0,
-          'building': {'type': 'none', 'level': 0},
+          'building': taken.building,
         });
         tx.update(attackerRef, {
           ..._settledIncomeUpdate(
             attackerSnap,
             owned: _ownedCount(attackerSnap) + 1,
-            buildingIncome: _buildingIncome(attackerSnap) + shift.gain,
+            buildingIncome:
+                _buildingIncome(attackerSnap) + shift.gain + taken.income,
             now: now,
+            spend: -loot,
           ),
           'lastAttackAt': attackedAt,
           'victories': FieldValue.increment(1),
@@ -1156,6 +1255,7 @@ class FirestoreService {
               buildingIncome:
                   _buildingIncome(defenderSnap) - incomeDelta - shift.loss,
               now: now,
+              spend: loot,
             ),
           );
         }
@@ -1166,7 +1266,6 @@ class FirestoreService {
           fighterIds: [baseId],
           powerAfter: leftover,
           defenderPowerLeft: 0,
-          buildingDestroyed: hadBuilding,
         );
       } else if (trapped) {
         // The whole fleet is lost (the base keeps 0 navy); mines used up.
@@ -1267,6 +1366,7 @@ class FirestoreService {
           'defenderPower': defenderPower,
           'defenseMultiplier': defenseMultiplier,
           'targetBuilding': _buildingTypeOf(targetData),
+          'loot': loot,
           'attackers': attackerRows,
           'defenders': defenderRows,
           'at': FieldValue.serverTimestamp(),
@@ -1301,8 +1401,9 @@ class FirestoreService {
   ///
   /// Win: the leftover X - Y is normalized: split equally between every
   /// province that fought and the annexed province (which changes hands),
-  /// except barracks, which only supplied troops and end up empty. Any
-  /// building on the annexed province is destroyed.
+  /// except barracks, which only supplied troops and end up empty. The
+  /// building on the annexed province and the gold stored there
+  /// ([GameRules.lootFor]) pass to the attacker.
   /// The defending barracks lose all their troops. Loss: everyone who fought
   /// loses [GameRules.failedAttackLossShare] of their troops, and the
   /// defence loses the same total amount, spread over the target and its
@@ -1333,6 +1434,10 @@ class FirestoreService {
     final supportRefs = [
       for (final id in supportIds) _provincesRef(gameId).doc(id),
     ];
+
+    final victimId =
+        (await targetRef.get()).data()?['ownerId'] as String?;
+    final storageIds = await _storageIds(gameId, victimId);
 
     AttackResult? result;
     String? error;
@@ -1366,6 +1471,11 @@ class FirestoreService {
       if (defenderId != null && defenderId != uid) {
         defenderRef = _playerRef(gameId, defenderId);
         defenderSnap = await tx.get(defenderRef);
+      }
+
+      final storageSnaps = <DocumentSnapshot<Map<String, dynamic>>>[];
+      for (final id in storageIds) {
+        storageSnaps.add(await tx.get(_provincesRef(gameId).doc(id)));
       }
 
       if (!attackerSnap.exists) {
@@ -1456,6 +1566,14 @@ class FirestoreService {
 
       final attackedAt = Timestamp.fromDate(now);
       final stamp = FieldValue.serverTimestamp();
+      final loot = won
+          ? _lootOf(
+              victimSnap: defenderSnap,
+              target: targetSnap,
+              storage: storageSnaps,
+              now: now,
+            )
+          : 0.0;
 
       if (won) {
         // What is left after the fight (X - Y) is normalized: split equally
@@ -1500,31 +1618,35 @@ class FirestoreService {
           });
         }
 
-        // The building does not survive the invasion. Its income is
-        // therefore lost by the defender and never gained by the attacker.
-        final hadBuilding = _buildingTypeOf(targetData) != 'none';
+
         final incomeDelta = _buildingIncomeOf(targetData, targetId);
         // Markets next door: the attacker's trade with one more territory,
         // the defender's with one fewer.
+        // The building survives, under new management.
+        final taken = _handOver(targetData, targetId, borderSnaps, uid);
         final shift = _shiftTrades(
           tx,
           borderSnaps,
           fromOwner: defenderId,
           toOwner: uid,
           capturedBuildingType: _buildingTypeOf(targetData),
+          keepsBuilding: taken.building['type'] != 'none',
         );
         tx.update(targetRef, {
           'ownerId': uid,
           'troops': annexedTroops,
           'troopsUpdatedAt': stamp,
-          'building': {'type': 'none', 'level': 0},
+          'navy': 0,
+          'building': taken.building,
         });
         tx.update(attackerRef, {
           ..._settledIncomeUpdate(
             attackerSnap,
             owned: _ownedCount(attackerSnap) + 1,
-            buildingIncome: _buildingIncome(attackerSnap) + shift.gain,
+            buildingIncome:
+                _buildingIncome(attackerSnap) + shift.gain + taken.income,
             now: now,
+            spend: -loot,
           ),
           'lastAttackAt': attackedAt,
           // Leaderboard: one more battle won, and a kill if this took the
@@ -1544,6 +1666,7 @@ class FirestoreService {
               buildingIncome:
                   _buildingIncome(defenderSnap) - incomeDelta - shift.loss,
               now: now,
+              spend: loot,
             ),
           );
         }
@@ -1556,7 +1679,6 @@ class FirestoreService {
           defenderSupportIds: [for (final s in defenderSupporters) s.id],
           powerAfter: leftover,
           defenderPowerLeft: 0,
-          buildingDestroyed: hadBuilding,
         );
       } else if (trapped) {
         // Every troop that took part dies (a province keeps 1 power, it is
@@ -1703,6 +1825,7 @@ class FirestoreService {
           'defenderPower': defenderPower,
           'defenseMultiplier': defenseMultiplier,
           'targetBuilding': _buildingTypeOf(targetData),
+          'loot': loot,
           'attackers': attackerRows,
           'defenders': defenderRows,
           'at': FieldValue.serverTimestamp(),
@@ -2339,6 +2462,10 @@ class FirestoreService {
         if (id != provinceId) _provincesRef(gameId).doc(id),
     ];
 
+    final victimId =
+        (await provinceRef.get()).data()?['ownerId'] as String?;
+    final storageIds = await _storageIds(gameId, victimId);
+
     final error = await _db.runTransaction<String?>((tx) async {
       final playerSnap = await tx.get(playerRef);
       if (!playerSnap.exists || playerSnap.data()?['insurgentIn'] != provinceId) {
@@ -2370,6 +2497,17 @@ class FirestoreService {
         neighborSnaps.add(await tx.get(ref));
       }
 
+      final storageSnaps = <DocumentSnapshot<Map<String, dynamic>>>[];
+      for (final id in storageIds) {
+        storageSnaps.add(await tx.get(_provincesRef(gameId).doc(id)));
+      }
+      final loot = _lootOf(
+        victimSnap: hostSnap,
+        target: provinceSnap,
+        storage: storageSnaps,
+        now: now,
+      );
+
       // ---- writes ----
       final type = _buildingTypeOf(data);
       final keep = type != 'none' && GameRules.isPlainBuilding(type);
@@ -2399,6 +2537,7 @@ class FirestoreService {
           owned: 1,
           buildingIncome: keptIncome + shift.gain,
           now: now,
+          spend: -loot,
         ),
         'insurgentIn': FieldValue.delete(),
         'insurgentSince': FieldValue.delete(),
@@ -2416,6 +2555,7 @@ class FirestoreService {
             buildingIncome:
                 _buildingIncome(hostSnap) - hostIncomeLoss - shift.loss,
             now: now,
+            spend: loot,
           ),
         );
       }
