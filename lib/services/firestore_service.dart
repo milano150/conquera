@@ -677,6 +677,7 @@ class FirestoreService {
       tx.update(provinceRef, {
         // A new naval base starts with no navy.
         if (building.navalRadius > 0) 'navy': 0,
+        if (building.navalRadius > 0) 'fleet': FieldValue.delete(),
         'building': {
           'type': building.id,
           'level': 1,
@@ -1050,6 +1051,11 @@ class FirestoreService {
         return 'You need a naval base here.';
       }
 
+      if (ProvinceState.fromDoc(provinceSnap).awayFleet(ServerClock.now()) !=
+          null) {
+        return 'Your fleet is away. Add navy once it is back.';
+      }
+
       final navy = (data?['navy'] as num?)?.toDouble() ?? 0;
       // Bordering shipyards of the owner raise the capacity (max 2 count).
       final capacity = GameRules.maxNavyFor(GameRules.shipyardCount([
@@ -1078,309 +1084,68 @@ class FirestoreService {
     if (error != null) throw GameActionException(error);
   }
 
-  /// [uid] attacks the coastal province [targetId] with the navy of the naval
-  /// base in [baseId] (the caller checks the range). Only the base's navy
-  /// fights: X = its navy, Y = the target's troops (times its building's
-  /// defense bonus); X > Y wins, a tie goes to the defender. No barracks help
-  /// either side. Win: the leftover X - Y is split between the annexed
-  /// province (land troops) and the base (navy), and a building on the target
-  /// is destroyed. Loss: the navy loses [GameRules.failedAttackLossShare] and
-  /// the defence loses the same amount. Either way the attack cooldown starts.
-  /// [neighborIds] are the target's bordering provinces, so markets and
-  /// refineries next door update. Throws [GameActionException] if not allowed.
-  Future<AttackResult> navalAttack({
+  /// Sends the fleet of the base in [baseId] toward [targetId]; it arrives
+  /// after [travel] (the caller checks the range). Nothing is attacked.
+  Future<void> sendFleet({
     required String gameId,
     required String uid,
     required String baseId,
     required String targetId,
-    required Iterable<String> neighborIds,
+    required Duration travel,
   }) async {
-    final targetRef = _provincesRef(gameId).doc(targetId);
     final baseRef = _provincesRef(gameId).doc(baseId);
-    final attackerRef = _playerRef(gameId, uid);
-    final borderRefs = [
-      for (final id in neighborIds.toSet())
-        if (id != targetId) _provincesRef(gameId).doc(id),
-    ];
+    final targetRef = _provincesRef(gameId).doc(targetId);
 
-    final victimId =
-        (await targetRef.get()).data()?['ownerId'] as String?;
-    final storageIds = await _storageIds(gameId, victimId);
-
-    AttackResult? result;
-    String? error;
-    final attackerRows = <Map<String, dynamic>>[];
-    final defenderRows = <Map<String, dynamic>>[];
-
-    await _db.runTransaction<void>((tx) async {
-      result = null;
-      error = null;
-      attackerRows.clear();
-      defenderRows.clear();
-
-      final targetSnap = await tx.get(targetRef);
+    final error = await _db.runTransaction<String?>((tx) async {
       final baseSnap = await tx.get(baseRef);
-      final attackerSnap = await tx.get(attackerRef);
-      final borderSnaps = <DocumentSnapshot<Map<String, dynamic>>>[];
-      for (final ref in borderRefs) {
-        borderSnaps.add(await tx.get(ref));
+      final targetSnap = await tx.get(targetRef);
+      final base = ProvinceState.fromDoc(baseSnap);
+      if (base.ownerId != uid || !base.isNavalBase) {
+        return 'You need a naval base here.';
       }
-      final targetData = targetSnap.data();
-      final defenderId = targetData?['ownerId'] as String?;
-      DocumentReference<Map<String, dynamic>>? defenderRef;
-      DocumentSnapshot<Map<String, dynamic>>? defenderSnap;
-      if (defenderId != null && defenderId != uid) {
-        defenderRef = _playerRef(gameId, defenderId);
-        defenderSnap = await tx.get(defenderRef);
-      }
-
-      final storageSnaps = <DocumentSnapshot<Map<String, dynamic>>>[];
-      for (final id in storageIds) {
-        storageSnaps.add(await tx.get(_provincesRef(gameId).doc(id)));
-      }
-
-      if (!attackerSnap.exists) {
-        error = 'Player not found.';
-        return;
-      }
-      final baseData = baseSnap.data();
-      if (!baseSnap.exists ||
-          baseData?['ownerId'] != uid ||
-          GameRules.navalRadiusOf(_buildingTypeOf(baseData)) <= 0) {
-        error = 'You need a naval base here.';
-        return;
-      }
-      if (defenderId == null) {
-        error = "This province isn't owned by another player.";
-        return;
-      }
-      if (defenderId == uid) {
-        error = "You can't attack your own province.";
-        return;
-      }
-      if (!TerritoryTypes.isCoastal(targetId)) {
-        error = 'A navy can only attack coastal territories.';
-        return;
-      }
-
       final now = ServerClock.now();
-      final readyAt = PlayerState.fromDoc(attackerSnap).attackReadyAt;
-      if (readyAt != null && now.isBefore(readyAt)) {
-        final secs = (readyAt.difference(now).inMilliseconds / 1000).ceil();
-        error = 'Your forces are still recovering '
-            '(${secs ~/ 60}:${(secs % 60).toString().padLeft(2, '0')} left).';
-        return;
+      if (base.awayFleet(now) != null) return 'Your fleet is already away.';
+      if (!GameRules.canAct(base.navy)) return 'Your navy is too weak.';
+      if (!TerritoryTypes.isCoastal(targetId)) {
+        return 'A navy can only reach coastal territories.';
       }
-
-      final navy = (baseData?['navy'] as num?)?.toDouble() ?? 0;
-      if (!GameRules.canAct(navy)) {
-        error = 'Your navy is too weak to attack.';
-        return;
+      if (targetSnap.data()?['ownerId'] == uid) {
+        return 'Pick an enemy or unclaimed territory.';
       }
-
-      final attackerPower = navy;
-      final defenseMultiplier =
-          GameRules.defenseMultiplier(_buildingTypeOf(targetData));
-      final defenderRaw = (targetData?['troops'] as num?)?.toDouble() ?? 0;
-      final defenderPower = defenderRaw * defenseMultiplier;
-      // Mines: the defender's trap wipes out the whole attack, whatever the
-      // numbers say.
-      final trapped = GameRules.isTrap(_buildingTypeOf(targetData));
-      final won = !trapped && attackerPower > defenderPower;
-
-      final attackedAt = Timestamp.fromDate(now);
-      final stamp = FieldValue.serverTimestamp();
-      final loot = won
-          ? _lootOf(
-              victimSnap: defenderSnap,
-              target: targetSnap,
-              storage: storageSnaps,
-              now: now,
-            )
-          : 0.0;
-
-      if (won) {
-        final leftover = attackerPower - defenderPower;
-        final annexedTroops = max(1.0, (leftover / 2).floorToDouble());
-        final navyLeft = max(0.0, leftover - annexedTroops);
-        tx.update(baseRef, {'navy': navyLeft});
-        attackerRows.add({'id': baseId, 'before': navy, 'after': navyLeft});
-        defenderRows.add({
-          'id': targetId,
-          'before': defenderRaw,
-          'after': annexedTroops,
-          'target': true,
-        });
-
-        final incomeDelta = _buildingIncomeOf(targetData, targetId);
-        // The building survives, under new management.
-        final taken = _handOver(targetData, targetId, borderSnaps, uid);
-        final shift = _shiftTrades(
-          tx,
-          borderSnaps,
-          fromOwner: defenderId,
-          toOwner: uid,
-          capturedBuildingType: _buildingTypeOf(targetData),
-          keepsBuilding: taken.building['type'] != 'none',
-        );
-        tx.update(targetRef, {
-          'ownerId': uid,
-          'troops': annexedTroops,
-          'troopsUpdatedAt': stamp,
-          'navy': 0,
-          'building': taken.building,
-        });
-        tx.update(attackerRef, {
-          ..._settledIncomeUpdate(
-            attackerSnap,
-            owned: _ownedCount(attackerSnap) + 1,
-            buildingIncome:
-                _buildingIncome(attackerSnap) + shift.gain + taken.income,
-            now: now,
-            spend: -loot,
-          ),
-          'lastAttackAt': attackedAt,
-          'victories': FieldValue.increment(1),
-          if (defenderSnap != null &&
-              defenderSnap.exists &&
-              _ownedCount(defenderSnap) - 1 <= 0)
-            'kills': FieldValue.increment(1),
-        });
-        if (defenderRef != null && defenderSnap != null && defenderSnap.exists) {
-          tx.update(
-            defenderRef,
-            _settledIncomeUpdate(
-              defenderSnap,
-              owned: _ownedCount(defenderSnap) - 1,
-              buildingIncome:
-                  _buildingIncome(defenderSnap) - incomeDelta - shift.loss,
-              now: now,
-              spend: loot,
-            ),
-          );
-        }
-        result = AttackResult(
-          won: true,
-          attackerPower: attackerPower,
-          defenderPower: defenderPower,
-          fighterIds: [baseId],
-          powerAfter: leftover,
-          defenderPowerLeft: 0,
-        );
-      } else if (trapped) {
-        // The whole fleet is lost (the base keeps 0 navy); mines used up.
-        tx.update(baseRef, {'navy': 0});
-        attackerRows.add({'id': baseId, 'before': navy, 'after': 0});
-        tx.update(targetRef, {
-          'building': {'type': 'none', 'level': 0},
-        });
-        defenderRows.add({
-          'id': targetId,
-          'before': defenderRaw,
-          'after': defenderRaw,
-          'target': true,
-        });
-        tx.update(attackerRef, {'lastAttackAt': attackedAt});
-        if (defenderRef != null && defenderSnap != null && defenderSnap.exists) {
-          tx.update(defenderRef, {'victories': FieldValue.increment(1)});
-        }
-        result = AttackResult(
-          won: false,
-          attackerPower: attackerPower,
-          defenderPower: defenderPower,
-          fighterIds: [baseId],
-          powerAfter: 0,
-          defenderPowerLeft: defenderRaw,
-          buildingDestroyed: true,
-          trapped: true,
-        );
-      } else {
-        final lost = attackerPower * GameRules.failedAttackLossShare;
-        final remaining = max(0.0, defenderPower - lost);
-        final keep = defenderPower <= 0 ? 0.0 : remaining / defenderPower;
-        final left = max(1.0, defenderRaw * keep);
-        final navyLeft = attackerPower - lost;
-        tx.update(baseRef, {'navy': navyLeft});
-        attackerRows.add({'id': baseId, 'before': navy, 'after': navyLeft});
-        tx.update(targetRef, {'troops': left, 'troopsUpdatedAt': stamp});
-        defenderRows.add({
-          'id': targetId,
-          'before': defenderRaw,
-          'after': left,
-          'target': true,
-        });
-        tx.update(attackerRef, {'lastAttackAt': attackedAt});
-        if (defenderRef != null && defenderSnap != null && defenderSnap.exists) {
-          tx.update(defenderRef, {'victories': FieldValue.increment(1)});
-        }
-        result = AttackResult(
-          won: false,
-          attackerPower: attackerPower,
-          defenderPower: defenderPower,
-          fighterIds: [baseId],
-          powerAfter: navyLeft,
-          defenderPowerLeft: left,
-        );
-      }
-
-      final r = result;
-      if (r != null) {
-        tx.set(_gameRef(gameId).collection('events').doc(), {
-          'type': 'attack',
-          'naval': true,
-          'actorId': uid,
-          'actorName': _nameOf(attackerSnap),
-          'actorColor': _colorOf(attackerSnap),
-          'attackerId': uid,
-          'defenderId': defenderId,
-          'defenderName': _nameOf(defenderSnap),
-          'defenderColor': _colorOf(defenderSnap),
+      tx.update(baseRef, {
+        'fleet': {
+          'owner': uid,
           'targetId': targetId,
-          'won': r.won,
-          'fighterIds': r.fighterIds,
-          'defenderSupportIds': r.defenderSupportIds,
-          'at': FieldValue.serverTimestamp(),
-        });
-        if (r.won &&
-            defenderSnap != null &&
-            defenderSnap.exists &&
-            _ownedCount(defenderSnap) - 1 <= 0) {
-          _logEvent(tx, gameId, 'eliminated', {
-            'actorId': uid,
-            'actorName': _nameOf(attackerSnap),
-            'actorColor': _colorOf(attackerSnap),
-            'victimId': defenderId,
-            'victimName': _nameOf(defenderSnap),
-            'victimColor': _colorOf(defenderSnap),
-            'targetId': targetId,
-          });
-        }
-        final report = {
-          'type': 'attack',
-          'naval': true,
-          'attackerId': uid,
-          'defenderId': defenderId,
-          'targetId': targetId,
-          'won': r.won,
-          'attackerPower': attackerPower,
-          'defenderPower': defenderPower,
-          'defenseMultiplier': defenseMultiplier,
-          'targetBuilding': _buildingTypeOf(targetData),
-          'loot': loot,
-          'attackers': attackerRows,
-          'defenders': defenderRows,
-          'at': FieldValue.serverTimestamp(),
-        };
-        tx.set(attackerRef.collection('updates').doc(), report);
-        tx.set(_playerRef(gameId, defenderId).collection('updates').doc(), report);
-      }
+          'departAt': Timestamp.fromDate(now),
+          'arriveAt': Timestamp.fromDate(now.add(travel)),
+        },
+      });
+      return null;
     });
 
-    final failure = error;
-    if (failure != null) throw GameActionException(failure);
-    final outcome = result;
-    if (outcome == null) throw const GameActionException('Attack failed.');
-    return outcome;
+    if (error != null) throw GameActionException(error);
+  }
+
+  /// Calls the fleet of [baseId] home. The trip back takes as long as the
+  /// trip out.
+  Future<void> abortFleet({
+    required String gameId,
+    required String uid,
+    required String baseId,
+  }) async {
+    final baseRef = _provincesRef(gameId).doc(baseId);
+    final error = await _db.runTransaction<String?>((tx) async {
+      final base = ProvinceState.fromDoc(await tx.get(baseRef));
+      final now = ServerClock.now();
+      final fleet = base.awayFleet(now);
+      if (base.ownerId != uid || fleet == null) return 'No fleet to call back.';
+      if (fleet.isReturning()) return 'Your fleet is already on its way back.';
+      tx.update(baseRef, {
+        'fleet.returnAt': Timestamp.fromDate(now.add(fleet.travelTime)),
+      });
+      return null;
+    });
+    if (error != null) throw GameActionException(error);
   }
 
   /// [uid] attacks [targetId].
@@ -1420,6 +1185,7 @@ class FirestoreService {
     required String targetId,
     required Iterable<String> neighborIds,
     Map<String, Set<String>> supportLinks = const {},
+    Set<String> fleetBaseIds = const {},
   }) async {
     final targetRef = _provincesRef(gameId).doc(targetId);
     final attackerRef = _playerRef(gameId, uid);
@@ -1433,6 +1199,10 @@ class FirestoreService {
     ];
     final supportRefs = [
       for (final id in supportIds) _provincesRef(gameId).doc(id),
+    ];
+
+    final fleetRefs = [
+      for (final id in fleetBaseIds) _provincesRef(gameId).doc(id),
     ];
 
     final victimId =
@@ -1462,6 +1232,11 @@ class FirestoreService {
       final supportSnaps = <DocumentSnapshot<Map<String, dynamic>>>[];
       for (final ref in supportRefs) {
         supportSnaps.add(await tx.get(ref));
+      }
+
+      final fleetSnaps = <DocumentSnapshot<Map<String, dynamic>>>[];
+      for (final ref in fleetRefs) {
+        fleetSnaps.add(await tx.get(ref));
       }
 
       final targetData = targetSnap.data();
@@ -1504,7 +1279,20 @@ class FirestoreService {
         for (final snap in borderSnaps)
           if (snap.exists && snap.data()?['ownerId'] == uid) snap,
       ];
-      if (bordering.isEmpty) {
+      // Fleets resting off the target add their navy.
+      final fleets = <ProvinceState>[];
+      for (final snap in fleetSnaps) {
+        final base = ProvinceState.fromDoc(snap);
+        final fleet = base.awayFleet(now);
+        if (base.ownerId == uid &&
+            fleet != null &&
+            fleet.targetId == targetId &&
+            fleet.isStationed(now) &&
+            GameRules.canAct(base.navy)) {
+          fleets.add(base);
+        }
+      }
+      if (bordering.isEmpty && fleets.isEmpty) {
         error = 'None of your provinces border this one.';
         return;
       }
@@ -1528,21 +1316,32 @@ class FirestoreService {
             snap,
         ...supporters,
       ];
-      if (fighters.isEmpty) {
+      if (fighters.isEmpty && fleets.isEmpty) {
         error = "Provinces with only 1 power or a wall can't attack.";
         return;
       }
 
-      var attackerPower = 0.0;
+      var landPower = 0.0;
       for (final snap in fighters) {
-        attackerPower += _troopsOf(snap);
+        landPower += _troopsOf(snap);
       }
+      var attackerPower = landPower;
+      for (final base in fleets) {
+        attackerPower += base.navy;
+      }
+      final fighterIds = <String>{
+        for (final s in fighters) s.id,
+        for (final b in fleets) b.id,
+      }.toList();
+      DocumentReference<Map<String, dynamic>> fleetRef(ProvinceState b) =>
+          _provincesRef(gameId).doc(b.id);
 
       // The defender's barracks that border the target send their troops to
       // defend it (the mirror of the attacker's barracks).
       final defenderSupporters = [
         for (final snap in borderSnaps)
-          if (snap.exists &&
+          if (fighters.isNotEmpty &&
+              snap.exists &&
               snap.data()?['ownerId'] == defenderId &&
               GameRules.supportsAttacks(_buildingTypeOf(snap.data())))
             snap,
@@ -1584,7 +1383,8 @@ class FirestoreService {
         // with the annexed province: whole numbers, nothing lost, rounding
         // favors the attackers (5 power -> 3 stay, 2 go to the new province).
         final leftover = attackerPower - defenderPower;
-        final split = _splitPower(leftover, fighters.length);
+        final split =
+            _splitPower(leftover, fighters.length + fleets.length);
         final shareOf = {
           for (var i = 0; i < fighters.length; i++)
             fighters[i].id: split.holders[i],
@@ -1600,6 +1400,17 @@ class FirestoreService {
             'before': _troopsOf(snap),
             'after': shareOf[snap.id] ?? 1,
           });
+        }
+        // Surviving navy sails home.
+        for (var i = 0; i < fleets.length; i++) {
+          final base = fleets[i];
+          final left = split.holders[fighters.length + i];
+          tx.update(fleetRef(base), {
+            'navy': left,
+            'fleet.returnAt':
+                Timestamp.fromDate(now.add(base.fleet!.travelTime)),
+          });
+          attackerRows.add({'id': base.id, 'before': base.navy, 'after': left});
         }
         defenderRows.add({
           'id': targetId,
@@ -1637,6 +1448,7 @@ class FirestoreService {
           'troops': annexedTroops,
           'troopsUpdatedAt': stamp,
           'navy': 0,
+          'fleet': FieldValue.delete(),
           'building': taken.building,
         });
         tx.update(attackerRef, {
@@ -1675,7 +1487,7 @@ class FirestoreService {
           won: true,
           attackerPower: attackerPower,
           defenderPower: defenderPower,
-          fighterIds: [for (final s in fighters) s.id],
+          fighterIds: fighterIds,
           defenderSupportIds: [for (final s in defenderSupporters) s.id],
           powerAfter: leftover,
           defenderPowerLeft: 0,
@@ -1690,6 +1502,10 @@ class FirestoreService {
             'before': _troopsOf(snap),
             'after': 1,
           });
+        }
+        for (final base in fleets) {
+          tx.update(fleetRef(base), {'navy': 0, 'fleet': FieldValue.delete()});
+          attackerRows.add({'id': base.id, 'before': base.navy, 'after': 0});
         }
         tx.update(targetRef, {
           'building': {'type': 'none', 'level': 0},
@@ -1708,7 +1524,7 @@ class FirestoreService {
           won: false,
           attackerPower: attackerPower,
           defenderPower: defenderPower,
-          fighterIds: [for (final s in fighters) s.id],
+          fighterIds: fighterIds,
           powerAfter: 0,
           defenderPowerLeft: defenderRaw,
           buildingDestroyed: true,
@@ -1726,7 +1542,10 @@ class FirestoreService {
         // Every fighting province keeps at least 1 power. The rest of the
         // survivors (25% of everything that attacked) pull back into the
         // strongest provinces first, each keeping at most what it had.
-        var spare = max(0.0, attackerPower - lost - fighters.length);
+        var spare = max(
+            0.0,
+            landPower * (1 - GameRules.failedAttackLossShare) -
+                fighters.length);
         final byStrength = [...fighters]
           ..sort((a, b) => _troopsOf(b).compareTo(_troopsOf(a)));
         for (final snap in byStrength) {
@@ -1742,6 +1561,12 @@ class FirestoreService {
             'before': had,
             'after': 1 + extra,
           });
+        }
+        // Fleets lose the same share and stay on station.
+        for (final base in fleets) {
+          final left = base.navy * (1 - GameRules.failedAttackLossShare);
+          tx.update(fleetRef(base), {'navy': left});
+          attackerRows.add({'id': base.id, 'before': base.navy, 'after': left});
         }
         for (final snap in defenderSupporters) {
           final had = (snap.data()?['troops'] as num?)?.toDouble() ?? 0;
@@ -1772,7 +1597,7 @@ class FirestoreService {
           won: false,
           attackerPower: attackerPower,
           defenderPower: defenderPower,
-          fighterIds: [for (final s in fighters) s.id],
+          fighterIds: fighterIds,
           defenderSupportIds: [for (final s in defenderSupporters) s.id],
           powerAfter: attackerPower - lost,
           defenderPowerLeft: left,
@@ -1784,6 +1609,7 @@ class FirestoreService {
       if (r != null) {
         tx.set(_gameRef(gameId).collection('events').doc(), {
           'type': 'attack',
+          if (fleets.isNotEmpty) 'naval': true,
           'actorId': uid,
           'actorName': _nameOf(attackerSnap),
           'actorColor': _colorOf(attackerSnap),
@@ -1817,6 +1643,7 @@ class FirestoreService {
         // The same report goes into both players' personal Updates feed.
         final report = {
           'type': 'attack',
+          if (fleets.isNotEmpty) 'naval': true,
           'attackerId': uid,
           'defenderId': defenderId,
           'targetId': targetId,
@@ -1887,13 +1714,23 @@ class FirestoreService {
       if (!GameRules.canAct(navy)) return 'Your navy is too weak.';
 
       final now = ServerClock.now();
+      final fleet = ProvinceState.fromDoc(baseSnap).awayFleet(now);
+      if (fleet == null ||
+          fleet.targetId != provinceId ||
+          !fleet.isStationed(now)) {
+        return 'Your fleet is not there yet.';
+      }
       final cost = GameRules.claimCostFor(_ownedCount(playerSnap));
       if (PlayerState.fromDoc(playerSnap).goldAt(now) < cost) {
         return 'Not enough gold.';
       }
 
       final stamp = FieldValue.serverTimestamp();
-      tx.update(baseRef, {'navy': navy - 1});
+      // The job is done: the fleet heads home.
+      tx.update(baseRef, {
+        'navy': navy - 1,
+        'fleet.returnAt': Timestamp.fromDate(now.add(fleet.travelTime)),
+      });
       if (provinceSnap.exists) {
         tx.update(provinceRef, {
           'ownerId': uid,

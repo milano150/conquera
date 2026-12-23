@@ -1,0 +1,296 @@
+import 'dart:math';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+
+import '../config/game_rules.dart';
+import '../models/province_state.dart';
+import '../services/server_clock.dart';
+import '../theme/conquera_theme.dart';
+
+/// One fleet's trip along [route] (points at sea, base end first). The dashed
+/// line runs from the territory centre [from], along the route, to [to].
+@immutable
+class FleetVoyage {
+  final Fleet fleet;
+  final List<Offset> route;
+  final Offset from;
+  final Offset to;
+  final Color color;
+  final bool showRoute;
+
+  /// Navy aboard; null when hidden from this player.
+  final int? navy;
+
+  const FleetVoyage({
+    required this.fleet,
+    required this.route,
+    required this.from,
+    required this.to,
+    required this.color,
+    required this.showRoute,
+    this.navy,
+  });
+
+  /// Where the ship is [share] (0..1) of the way along the route, and the
+  /// outbound heading there.
+  (Offset, double) at(double share) {
+    var total = 0.0;
+    for (var i = 1; i < route.length; i++) {
+      total += (route[i] - route[i - 1]).distance;
+    }
+    var left = total * share;
+    for (var i = 1; i < route.length; i++) {
+      final leg = route[i] - route[i - 1];
+      if (left <= leg.distance || i == route.length - 1) {
+        final t = leg.distance <= 0 ? 0.0 : min(1.0, left / leg.distance);
+        return (route[i - 1] + leg * t, atan2(leg.dy, leg.dx));
+      }
+      left -= leg.distance;
+    }
+    return (route.first, 0);
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is FleetVoyage &&
+      other.fleet.departAt == fleet.departAt &&
+      other.fleet.arriveAt == fleet.arriveAt &&
+      other.fleet.returnAt == fleet.returnAt &&
+      listEquals(other.route, route) &&
+      other.from == from &&
+      other.to == to &&
+      other.color == color &&
+      other.showRoute == showRoute &&
+      other.navy == navy;
+
+  @override
+  int get hashCode => Object.hash(fleet.departAt, fleet.arriveAt,
+      fleet.returnAt, Object.hashAll(route), from, to, color, showRoute, navy);
+}
+
+/// A warship seen from above, [length] long, its bow pointing along [angle].
+void drawShip(
+  Canvas canvas,
+  Offset center,
+  double angle,
+  double length,
+  Color color,
+) {
+  final u = length;
+  final hull = Path()
+    ..moveTo(0.5 * u, 0)
+    ..quadraticBezierTo(0.28 * u, -0.2 * u, 0.05 * u, -0.2 * u)
+    ..lineTo(-0.42 * u, -0.17 * u)
+    ..quadraticBezierTo(-0.5 * u, 0, -0.42 * u, 0.17 * u)
+    ..lineTo(0.05 * u, 0.2 * u)
+    ..quadraticBezierTo(0.28 * u, 0.2 * u, 0.5 * u, 0)
+    ..close();
+  final outline = Paint()
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = u * 0.05
+    ..strokeJoin = StrokeJoin.round
+    ..color = ConqueraColors.ink;
+  final deck = Paint()..color = Colors.white;
+
+  canvas.save();
+  canvas.translate(center.dx, center.dy);
+  canvas.rotate(angle);
+  canvas.drawPath(hull, Paint()..color = color);
+  canvas.drawPath(hull, outline);
+  // Bridge and two gun turrets.
+  final bridge = RRect.fromRectAndRadius(
+    Rect.fromLTRB(-0.2 * u, -0.09 * u, 0.04 * u, 0.09 * u),
+    Radius.circular(0.03 * u),
+  );
+  canvas.drawRRect(bridge, deck);
+  canvas.drawRRect(bridge, outline);
+  for (final x in [0.2, -0.33]) {
+    canvas.drawCircle(Offset(x * u, 0), 0.06 * u, deck);
+    canvas.drawCircle(Offset(x * u, 0), 0.06 * u, outline);
+  }
+  canvas.drawLine(Offset(0.2 * u, 0), Offset(0.33 * u, 0), outline);
+  canvas.restore();
+}
+
+void _dottedLine(Canvas canvas, Offset from, Offset to, double gap, Paint dot) {
+  final delta = to - from;
+  final length = delta.distance;
+  if (length <= 0 || gap <= 0) return;
+  for (var d = 0.0; d <= length; d += gap) {
+    canvas.drawCircle(from + delta * (d / length), gap * 0.22, dot);
+  }
+}
+
+/// Road-marking dashes along [points]: white blocks with a faint edge so they
+/// read on any background. The spacing carries over the bends.
+void _dashedLine(Canvas canvas, List<Offset> points, double unit) {
+  if (unit <= 0) return;
+  final path = Path()..moveTo(points.first.dx, points.first.dy);
+  for (final p in points.skip(1)) {
+    path.lineTo(p.dx, p.dy);
+  }
+  final edge = Paint()
+    ..style = PaintingStyle.stroke
+    ..color = Colors.black.withAlpha(90)
+    ..strokeWidth = unit * 0.2;
+  final dash = Paint()
+    ..style = PaintingStyle.stroke
+    ..color = Colors.white
+    ..strokeWidth = unit * 0.13;
+  for (final line in path.computeMetrics()) {
+    for (var d = 0.0; d < line.length; d += unit * 0.7) {
+      final end = d + unit * 0.42;
+      canvas.drawPath(
+          line.extractPath(d - unit * 0.03, end + unit * 0.03), edge);
+      canvas.drawPath(line.extractPath(d, end), dash);
+    }
+  }
+}
+
+/// Draws the ships where they are right now. [repaint] drives the movement,
+/// so nothing is read from or written to the server while they sail.
+class FleetPainter extends CustomPainter {
+  final List<FleetVoyage> voyages;
+
+  /// Icon size in map units.
+  final double size;
+  final double wrapWidth;
+
+  FleetPainter({
+    required this.voyages,
+    required this.size,
+    this.wrapWidth = 0,
+    Listenable? repaint,
+  }) : super(repaint: repaint);
+
+  /// The navy figure above a ship, blue with a white edge.
+  void _drawNavy(Canvas canvas, Offset ship, int navy) {
+    for (final outline in [true, false]) {
+      final text = TextPainter(
+        textDirection: TextDirection.ltr,
+        text: TextSpan(
+          text: '$navy',
+          style: TextStyle(
+            fontSize: size * 0.75,
+            fontWeight: FontWeight.w800,
+            foreground: Paint()
+              ..style = outline ? PaintingStyle.stroke : PaintingStyle.fill
+              ..strokeWidth = size * 0.14
+              ..color = outline ? Colors.white : GameRules.navyColor,
+          ),
+        ),
+      )..layout();
+      text.paint(
+        canvas,
+        ship - Offset(text.width / 2, size * 0.55 + text.height),
+      );
+    }
+  }
+
+  @override
+  void paint(Canvas canvas, Size canvasSize) {
+    final now = ServerClock.now();
+    final shifts = wrapWidth > 0
+        ? [-wrapWidth, 0.0, wrapWidth, wrapWidth * 2]
+        : [0.0];
+    for (final shift in shifts) {
+      canvas.save();
+      canvas.translate(shift, 0);
+      // Routes first, so no line runs over a ship.
+      for (final v in voyages) {
+        if (v.showRoute) {
+          _dashedLine(canvas, [v.from, ...v.route, v.to], size);
+        }
+      }
+      for (final v in voyages) {
+        final (position, heading) = v.at(v.fleet.progress(now));
+        final angle = heading + (v.fleet.returnAt != null ? pi : 0);
+        drawShip(canvas, position, angle, size * 1.4, v.color);
+        if (v.navy != null) _drawNavy(canvas, position, v.navy!);
+      }
+      canvas.restore();
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant FleetPainter old) =>
+      !listEquals(old.voyages, voyages) ||
+      old.size != size ||
+      old.wrapWidth != wrapWidth;
+}
+
+/// The "current position" strip in the navy menu: port, dotted route, target.
+class VoyageTrackPainter extends CustomPainter {
+  final double progress;
+  final bool returning;
+  final Color color;
+
+  VoyageTrackPainter({
+    required this.progress,
+    required this.returning,
+    required this.color,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    const inset = 16.0;
+    final y = size.height / 2;
+    final from = Offset(inset, y);
+    final to = Offset(size.width - inset, y);
+    final dot = Paint()..color = ConqueraColors.muted;
+    _dottedLine(canvas, from, to, 9, dot);
+    canvas.drawCircle(from, 4, dot);
+    canvas.drawCircle(to, 4, dot);
+    drawShip(canvas, Offset.lerp(from, to, progress)!, returning ? pi : 0, 30,
+        color);
+  }
+
+  @override
+  bool shouldRepaint(covariant VoyageTrackPainter old) =>
+      old.progress != progress ||
+      old.returning != returning ||
+      old.color != color;
+}
+
+/// A light blue border around each territory your fleet is waiting off.
+class StationPainter extends CustomPainter {
+  static const Color color = Color(0xFF7CC4FF);
+
+  final List<Path> paths;
+
+  /// Current map zoom, so the border keeps one thickness on screen.
+  final double scale;
+  final double wrapWidth;
+
+  StationPainter({
+    required this.paths,
+    required this.scale,
+    this.wrapWidth = 0,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (paths.isEmpty || scale <= 0) return;
+    final line = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeJoin = StrokeJoin.round
+      ..strokeWidth = 3 / scale
+      ..color = color;
+    final copies = wrapWidth > 0 ? 2 : 1;
+    for (var i = 0; i < copies; i++) {
+      canvas.save();
+      canvas.translate(i * wrapWidth, 0);
+      for (final path in paths) {
+        canvas.drawPath(path, line);
+      }
+      canvas.restore();
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant StationPainter old) =>
+      !listEquals(old.paths, paths) ||
+      old.scale != scale ||
+      old.wrapWidth != wrapWidth;
+}

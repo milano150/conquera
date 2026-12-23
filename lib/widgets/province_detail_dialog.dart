@@ -25,7 +25,7 @@ import 'stat_block.dart';
 /// purchase goes through, and gold keeps ticking while the window is open.
 /// Reinforcing prices: gold per point of power.
 int get _landGoldPerPower => GameRules.landGoldPerPower;
-int get _navyGoldPerPower => GameRules.navyGoldPerPower;
+
 
 /// Most land power that can be bought in one go.
 const int _maxLandPerPurchase = 1000;
@@ -82,8 +82,6 @@ class _ProvinceDetailDialogState extends State<ProvinceDetailDialog> {
   /// Land power chosen on the reinforce slider.
   int _power = 1;
 
-  /// Navy power chosen on the navy slider of a naval base.
-  int _navyPower = 1;
 
   bool _busy = false;
   String? _message;
@@ -258,26 +256,6 @@ class _ProvinceDetailDialogState extends State<ProvinceDetailDialog> {
     }, '$label destroyed.', sound: 'break');
   }
 
-  Future<void> _recruitNavy(int power) {
-    if (power < 1) return Future.value();
-    final unit = UnitDef(
-      id: 'navy',
-      name: 'Navy',
-      power: power,
-      cost: power * _navyGoldPerPower,
-    );
-    return _run(() async {
-      await widget.firestore.recruitNavy(
-        gameId: widget.gameId,
-        provinceId: widget.provinceId,
-        uid: widget.uid,
-        unit: unit,
-        neighborIds: widget.neighborIds,
-      );
-      if (mounted) setState(() => _navyPower = 1);
-    }, '+$power navy added.', sound: 'reinforce');
-  }
-
   Future<void> _recruit(int power) {
     if (power < 1) return Future.value();
     final unit = UnitDef(
@@ -416,7 +394,6 @@ class _ProvinceDetailDialogState extends State<ProvinceDetailDialog> {
               ..._reinforceSection(
                 troops: troops,
                 gold: gold,
-                navy: province?.isNavalBase == true ? province!.navy : null,
               ),
             ],
             if (_message != null)
@@ -482,7 +459,7 @@ class _ProvinceDetailDialogState extends State<ProvinceDetailDialog> {
                 children: [
                   _LockedField(text: province.buildingLabel),
                   const SizedBox(height: ConqueraSpace.sm),
-                  _ActionRow(
+                  ActionRow(
                     info: def?.effectLabelFor(_partnersFor(def), widget.provinceId) ?? '',
                     unaffordable: false,
                     button: SfxSilent(child: OutlinedButton(
@@ -534,7 +511,7 @@ class _ProvinceDetailDialogState extends State<ProvinceDetailDialog> {
                   onTap: _busy ? null : () => _pickBuilding(gold),
                 ),
                 const SizedBox(height: ConqueraSpace.sm),
-                _ActionRow(
+                ActionRow(
                   info: pending == null
                       ? (cooling ? 'Cooling down' : '')
                       : pending.effectLabelFor(_partnersFor(pending), widget.provinceId),
@@ -555,21 +532,10 @@ class _ProvinceDetailDialogState extends State<ProvinceDetailDialog> {
   List<Widget> _reinforceSection({
     required int troops,
     required double gold,
-    double? navy,
   }) {
     // Land: 1 .. gold / 2, capped at 1000 power per purchase.
     final maxLand = math.min(gold ~/ _landGoldPerPower, _maxLandPerPurchase);
     final power = maxLand < 1 ? 0 : _power.clamp(1, maxLand).toInt();
-
-    // Navy: 1 .. gold / 5, capped by the room left in the naval base.
-    final navyCap = GameRules.maxNavyFor(GameRules.shipyardCount([
-      for (final id in widget.neighborIds)
-        if (widget.provinceStates.value[id]?.ownerId == widget.uid)
-          widget.provinceStates.value[id]!.buildingType,
-    ]));
-    final navyRoom = navy == null ? 0 : (navyCap - navy).ceil();
-    final maxNavy = math.min(gold ~/ _navyGoldPerPower, navyRoom);
-    final navyPower = maxNavy < 1 ? 0 : _navyPower.clamp(1, maxNavy).toInt();
 
     return [
       Row(
@@ -582,7 +548,7 @@ class _ProvinceDetailDialogState extends State<ProvinceDetailDialog> {
         ],
       ),
       const SizedBox(height: ConqueraSpace.sm),
-      _AmountSlider(
+      AmountSlider(
         value: power,
         max: maxLand,
         goldPerPower: _landGoldPerPower,
@@ -591,7 +557,7 @@ class _ProvinceDetailDialogState extends State<ProvinceDetailDialog> {
         onChanged: _busy ? null : (v) => setState(() => _power = v),
       ),
       const SizedBox(height: ConqueraSpace.sm),
-      _ActionRow(
+      ActionRow(
         info: '',
         unaffordable: maxLand < 1,
         button: SfxSilent(child: FilledButton(
@@ -599,53 +565,6 @@ class _ProvinceDetailDialogState extends State<ProvinceDetailDialog> {
           child: const Text('Reinforce'),
         )),
       ),
-      // A naval base also holds a navy (blue), bought separately.
-      if (navy != null) ...[
-        const SizedBox(height: ConqueraSpace.lg),
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.baseline,
-          textBaseline: TextBaseline.alphabetic,
-          children: [
-            Text(
-              '${navy.floor()}',
-              style: ConqueraText.figure.copyWith(color: GameRules.navyColor),
-            ),
-            Text(
-              ' / ${navyCap.floor()}',
-              style: ConqueraText.label,
-            ),
-            const SizedBox(width: ConqueraSpace.sm),
-            Text('navy', style: ConqueraText.label),
-          ],
-        ),
-        const SizedBox(height: ConqueraSpace.sm),
-        _AmountSlider(
-          value: navyPower,
-          max: maxNavy,
-          goldPerPower: _navyGoldPerPower,
-          unit: 'navy',
-          color: GameRules.navyColor,
-          onChanged: _busy ? null : (v) => setState(() => _navyPower = v),
-        ),
-        const SizedBox(height: ConqueraSpace.sm),
-        _ActionRow(
-          info: navyRoom < 1 ? 'Navy is full' : '',
-          unaffordable: navyRoom >= 1 && maxNavy < 1,
-          button: SfxSilent(child: OutlinedButton(
-            onPressed:
-                navyPower >= 1 && !_busy ? () => _recruitNavy(navyPower) : null,
-            style: OutlinedButton.styleFrom(
-              foregroundColor: GameRules.navyColor,
-              side: BorderSide(
-                color: navyPower >= 1 && !_busy
-                    ? GameRules.navyColor
-                    : ConqueraColors.divider,
-              ),
-            ),
-            child: const Text('Add navy'),
-          )),
-        ),
-      ],
     ];
   }
 }
@@ -653,7 +572,7 @@ class _ProvinceDetailDialogState extends State<ProvinceDetailDialog> {
 /// Amount picker for reinforcing: a big "+N" readout with its gold price,
 /// then  [-]  slider  [+]  [MAX]  underneath. Picks 1..[max]; everything is
 /// greyed out when [max] is below 1 (nothing affordable / no room).
-class _AmountSlider extends StatelessWidget {
+class AmountSlider extends StatelessWidget {
   final int value;
   final int max;
   final int goldPerPower;
@@ -661,7 +580,8 @@ class _AmountSlider extends StatelessWidget {
   final Color color;
   final ValueChanged<int>? onChanged;
 
-  const _AmountSlider({
+  const AmountSlider({
+    super.key,
     required this.value,
     required this.max,
     required this.goldPerPower,
@@ -999,13 +919,14 @@ class _LockedField extends StatelessWidget {
 
 /// Price / effect text on the left, action button on the right. The price
 /// is shown with the gold coin icon.
-class _ActionRow extends StatelessWidget {
+class ActionRow extends StatelessWidget {
   final String info;
   final int? price;
   final bool unaffordable;
   final Widget button;
 
-  const _ActionRow({
+  const ActionRow({
+    super.key,
     required this.info,
     required this.unaffordable,
     required this.button,

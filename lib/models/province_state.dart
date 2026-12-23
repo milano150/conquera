@@ -2,6 +2,60 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 
 import '../config/game_rules.dart';
 
+/// The fleet of a naval base (the `fleet` field of its province document).
+class Fleet {
+  final String ownerId;
+  final String targetId;
+  final DateTime departAt;
+  final DateTime arriveAt;
+
+  /// Set once the fleet is called home: when it docks again.
+  final DateTime? returnAt;
+
+  const Fleet({
+    required this.ownerId,
+    required this.targetId,
+    required this.departAt,
+    required this.arriveAt,
+    this.returnAt,
+  });
+
+  static Fleet? fromMap(Object? raw) {
+    if (raw is! Map) return null;
+    final owner = raw['owner'], target = raw['targetId'];
+    final depart = raw['departAt'], arrive = raw['arriveAt'];
+    final back = raw['returnAt'];
+    if (owner is! String || target is! String) return null;
+    if (depart is! Timestamp || arrive is! Timestamp) return null;
+    return Fleet(
+      ownerId: owner,
+      targetId: target,
+      departAt: depart.toDate(),
+      arriveAt: arrive.toDate(),
+      returnAt: back is Timestamp ? back.toDate() : null,
+    );
+  }
+
+  Duration get travelTime => arriveAt.difference(departAt);
+
+  /// Where the ship is on its route: 0 = home, 1 = off the target. A fleet
+  /// called back early turns around where it was.
+  double progress(DateTime now) {
+    final total = travelTime.inMilliseconds;
+    if (total <= 0) return returnAt == null ? 1 : 0;
+    double share(Duration d) => (d.inMilliseconds / total).clamp(0.0, 1.0);
+    final back = returnAt;
+    if (back == null) return share(now.difference(departAt));
+    final turnedAt = back.subtract(travelTime);
+    return share(turnedAt.difference(departAt)) *
+        (1 - share(now.difference(turnedAt)));
+  }
+  bool isReturning() => returnAt != null;
+  bool isDocked(DateTime now) => returnAt != null && !now.isBefore(returnAt!);
+  bool isStationed(DateTime now) =>
+      returnAt == null && !now.isBefore(arriveAt);
+}
+
 /// A province's document under games/{gameId}/provinces/{provinceId}.
 /// The document id is the SVG province id ("US", "FR", ...). A province
 /// with no document is neutral.
@@ -23,6 +77,8 @@ class ProvinceState {
   /// Navy power held here; only meaningful while the building is a naval base.
   final double navy;
 
+  final Fleet? fleet;
+
   const ProvinceState({
     required this.id,
     required this.ownerId,
@@ -32,6 +88,7 @@ class ProvinceState {
     required this.buildingLevel,
     this.buildingLastUsedAt,
     this.navy = 0,
+    this.fleet,
   });
 
   factory ProvinceState.fromDoc(DocumentSnapshot<Map<String, dynamic>> doc) {
@@ -54,12 +111,21 @@ class ProvinceState {
           : 0,
       buildingLastUsedAt: lastUsed is Timestamp ? lastUsed.toDate() : null,
       navy: (data['navy'] as num?)?.toDouble() ?? 0,
+      fleet: Fleet.fromMap(data['fleet']),
     );
   }
 
   /// When a missile silo here can fire again (null = ready).
   DateTime? get missileReadyAt =>
       buildingLastUsedAt?.add(GameRules.missileCooldown);
+
+  /// The fleet that is away from this base (null = docked). A fleet left
+  /// over from a previous owner or building is ignored.
+  Fleet? awayFleet(DateTime now) {
+    final f = fleet;
+    if (f == null || !isNavalBase || f.ownerId != ownerId) return null;
+    return f.isDocked(now) ? null : f;
+  }
 
   /// True for a naval base (it shows power/navy on the map).
   bool get isNavalBase => GameRules.navalRadiusOf(buildingType) > 0;

@@ -38,6 +38,10 @@ import '../widgets/country_info_panel.dart';
 import '../widgets/gold_amount.dart';
 import '../widgets/insurgency_panel.dart';
 import '../widgets/map_viewport.dart';
+import '../widgets/navy_menu.dart';
+import '../painters/fleet_painter.dart';
+import '../services/water_spot.dart';
+import '../services/sea_reach.dart';
 import '../widgets/notifications_dialog.dart';
 import '../widgets/player_top_bar.dart';
 import '../widgets/province_detail_dialog.dart';
@@ -347,6 +351,27 @@ class _MapScreenState extends State<MapScreen>
   /// The naval base (province id) the player is aiming its navy from.
   String? _navalBaseId;
 
+  /// Runs only while a ship is moving; repaints the fleet layer alone.
+  late final AnimationController _fleetAnim = AnimationController(
+    vsync: this,
+    duration: const Duration(seconds: 1),
+  );
+
+  /// Redraws when a fleet arrives or gets home (nothing is written then).
+  Timer? _fleetTimer;
+  String _fleetPhases = '';
+  final Map<String, Offset> _waterSpots = {};
+
+  /// Land / water grid, built on first use.
+  Future<SeaReach>? _seaReach;
+
+  /// Sea routes by "base>target"; [_routing] holds those being worked out.
+  final Map<String, List<Offset>> _routes = {};
+  final Set<String> _routing = {};
+
+  /// Territories the base being aimed from (or in the navy menu) can sail to.
+  Set<String> _navalReach = const {};
+
   /// The territory currently shaking from a missile hit, if any.
   Path? _bomb;
   late final AnimationController _bombCtl = AnimationController(
@@ -426,6 +451,8 @@ class _MapScreenState extends State<MapScreen>
     _notifs.start();
     _players.addListener(_onPlayersChanged);
     _controller.loadMap(widget.assetPath);
+    _fleetTimer =
+        Timer.periodic(const Duration(seconds: 1), (_) => _tickFleets());
 
     _provincesSub = _firestore
         .watchProvinces(gameId: widget.gameId)
@@ -479,6 +506,8 @@ class _MapScreenState extends State<MapScreen>
   void dispose() {
     _players.removeListener(_onPlayersChanged);
     _maskCtl.dispose();
+    _fleetTimer?.cancel();
+    _fleetAnim.dispose();
     _provincesSub?.cancel();
     _playersSub?.cancel();
     _eventsSub?.cancel();
@@ -1102,25 +1131,12 @@ class _MapScreenState extends State<MapScreen>
 
     final aimId = _missileSiloId;
     final aimProvince = aimId == null ? null : _controller.provinceById(aimId);
-    final navalId = _navalBaseId;
-    final navalProvince =
-        navalId == null ? null : _controller.provinceById(navalId);
     if (aimProvince != null) {
       final fraction = _missileFraction(aimId!);
       circles = [(aimProvince.anchor, fraction * _controller.mapSize.width)];
       edge = ConqueraColors.danger;
-    } else if (navalProvince != null) {
-      final fraction = _navalFraction(navalId!);
-      circles = [(navalProvince.anchor, fraction * _controller.mapSize.width)];
-      edge = GameRules.navyColor;
-    } else if (mine && GameRules.navalRadiusOf(state!.buildingType) > 0) {
-      circles = [
-        (
-          selected!.anchor,
-          _navalFraction(selected!.id) * _controller.mapSize.width
-        )
-      ];
-      edge = GameRules.navyColor;
+    } else if (_navalBaseId != null) {
+      // The navy's range stays invisible: reachable countries are outlined.
     } else if (mine && GameRules.revealRadiusOf(state!.buildingType) > 0) {
       circles = _myRadars();
     } else if (mine && GameRules.missileRadiusOf(state!.buildingType) > 0) {
@@ -1217,7 +1233,9 @@ class _MapScreenState extends State<MapScreen>
           anchor: province.anchor,
           icon: icon,
           power: power,
-          navy: state.isNavalBase ? state.navy.floor() : null,
+          navy: state.isNavalBase && state.awayFleet(ServerClock.now()) == null
+              ? state.navy.floor()
+              : null,
           extent: sqrt(province.bounds.width * province.bounds.height),
           color: _players.value[state.ownerId]?.color,
           light: _inZone(id),
@@ -1232,6 +1250,7 @@ class _MapScreenState extends State<MapScreen>
   /// A claim uses the bordering provinces (a barracks can pay for it); an
   /// attack also counts the barracks that join it.
   bool _canSplitPower(Province target, {required bool claim}) {
+    if (_fleetsAt(target.id).isNotEmpty) return true;
     final states = _provinceStates.value;
     final ids = {
       ..._myBorderingIds(target),
@@ -1260,7 +1279,11 @@ class _MapScreenState extends State<MapScreen>
 
   Future<void> _claim(Province target, {String? navalBaseId}) async {
     if (_battleRunning) return;
-    if (navalBaseId != null) setState(() => _navalBaseId = null);
+    // Without a land border the claim is made by the fleet offshore.
+    if (navalBaseId == null && _myBorderingIds(target).isEmpty) {
+      final fleets = _fleetsAt(target.id);
+      if (fleets.isNotEmpty) navalBaseId = fleets.first;
+    }
     await _runClaim(target, navalBaseId: navalBaseId);
   }
 
@@ -1466,6 +1489,7 @@ class _MapScreenState extends State<MapScreen>
         },
         provinceStates: _provinceStates,
         players: _players,
+        fleetBaseIds: _fleetsAt(target.id),
       ),
     );
     if (fighters == null || !mounted) return;
@@ -1546,9 +1570,8 @@ class _MapScreenState extends State<MapScreen>
   /// Runs the attack against the server and plays what happens on the map.
   Future<void> _runBattle(
     Province target,
-    Set<String> previewFighters, {
-    String? navalBaseId,
-  }) async {
+    Set<String> previewFighters,
+  ) async {
     final players = _players.value;
     final states = _provinceStates.value;
     final me = players[_uid];
@@ -1587,21 +1610,14 @@ class _MapScreenState extends State<MapScreen>
     AttackResult? result;
     String? error;
     try {
-      result = navalBaseId != null
-          ? await _firestore.navalAttack(
-              gameId: widget.gameId,
-              uid: _uid,
-              baseId: navalBaseId,
-              targetId: target.id,
-              neighborIds: _controller.neighborsOf(target.id),
-            )
-          : await _firestore.attackProvince(
-              gameId: widget.gameId,
-              uid: _uid,
-              targetId: target.id,
-              neighborIds: _controller.neighborsOf(target.id),
-              supportLinks: _supportLinks(target),
-            );
+      result = await _firestore.attackProvince(
+        gameId: widget.gameId,
+        uid: _uid,
+        targetId: target.id,
+        neighborIds: _controller.neighborsOf(target.id),
+        supportLinks: _supportLinks(target),
+        fleetBaseIds: _fleetsAt(target.id),
+      );
     } on GameActionException catch (e) {
       error = e.message;
     } catch (e) {
@@ -1973,20 +1989,7 @@ class _MapScreenState extends State<MapScreen>
   void _useBuilding(Province province, ProvinceState? state) {
     if (_battleRunning || state == null || state.ownerId != _uid) return;
     if (state.isNavalBase) {
-      final readyAt = _players.value[_uid]?.attackReadyAt;
-      final now = ServerClock.now();
-      if (readyAt != null && now.isBefore(readyAt)) {
-        _toast('Your forces are still recovering.');
-        return;
-      }
-      if (!GameRules.canAct(state.navy)) {
-        _toast('Your navy is too weak to attack. Buy ships in Manage.');
-        return;
-      }
-      setState(() {
-        _missileSiloId = null;
-        _navalBaseId = province.id;
-      });
+      _openNavyMenu(province);
       return;
     }
     if (GameRules.missileRadiusOf(state.buildingType) <= 0) return;
@@ -2124,14 +2127,209 @@ class _MapScreenState extends State<MapScreen>
     for (final p in _controller.provinces) {
       final ownerId = _provinceStates.value[p.id]?.ownerId;
       if (p.id == baseId || ownerId == _uid) continue;
-      if (!TerritoryTypes.isCoastal(p.id) || !_inNavalRange(baseId, p)) continue;
+      if (!_navalReach.contains(p.id)) continue;
       paths.add(p.path);
     }
     return paths;
   }
 
-  /// A tap while aiming a navy: the tapped territory opens the battle
-  /// preview; confirming plays the invasion.
+  /// In range as the crow flies and also by an actual sea route.
+  Future<SeaReach> _sea() => _seaReach ??=
+      SeaReach.build(_controller.provinces, _controller.mapSize);
+
+  /// The sea route between two territories, or null while it is being worked
+  /// out. An empty list means no sea joins them.
+  List<Offset>? _routeOf(Province base, Province target) {
+    final key = '${base.id}>${target.id}';
+    final known = _routes[key];
+    if (known == null && _routing.add(key)) {
+      _sea().then((sea) {
+        if (!mounted) return;
+        setState(() => _routes[key] = sea.route(base, target) ?? const []);
+      }).catchError((Object e) {
+        debugPrint('Sea route failed: $e');
+      });
+    }
+    return known;
+  }
+
+  /// [route] with [length] cut off each end, so ships rest clear of shore.
+  List<Offset> _trimmed(List<Offset> route, double length) {
+    List<Offset> fromStart(List<Offset> points) {
+      var left = length;
+      for (var i = 1; i < points.length; i++) {
+        final leg = points[i] - points[i - 1];
+        if (leg.distance > left) {
+          return [
+            points[i - 1] + leg * (left / leg.distance),
+            ...points.skip(i),
+          ];
+        }
+        left -= leg.distance;
+      }
+      return [points.last];
+    }
+
+    var total = 0.0;
+    for (var i = 1; i < route.length; i++) {
+      total += (route[i] - route[i - 1]).distance;
+    }
+    if (total <= length * 3) return route;
+    final cut = fromStart(route).reversed.toList();
+    return fromStart(cut).reversed.toList();
+  }
+
+  Future<Set<String>> _reachOf(Province base) async {
+    final sea = await _sea();
+    final range = _navalFraction(base.id) * _controller.mapSize.width;
+    return {
+      for (final id in sea.reachableFrom(base, range))
+        if (TerritoryTypes.isCoastal(id) &&
+            _inNavalRange(base.id, _controller.provinceById(id)!))
+          id,
+    };
+  }
+
+  Future<void> _openNavyMenu(Province base) async {
+    _navalReach = await _reachOf(base);
+    if (!mounted) return;
+    final send = await showDialog<bool>(
+      context: context,
+      builder: (_) => NavyMenu(
+        gameId: widget.gameId,
+        uid: _uid,
+        baseId: base.id,
+        baseName: base.name,
+        neighborIds: _controller.neighborsOf(base.id),
+        provinceNames: {
+          for (final p in _controller.provinces) p.id: p.name,
+        },
+        provinceStates: _provinceStates,
+        players: _players,
+        firestore: _firestore,
+        hasTargets: _navalReach
+            .any((id) => _provinceStates.value[id]?.ownerId != _uid),
+      ),
+    );
+    if (send != true || !mounted) return;
+    setState(() {
+      _missileSiloId = null;
+      _navalBaseId = base.id;
+    });
+  }
+
+  /// The player's naval bases whose fleet rests off [targetId] and can fight.
+  Set<String> _fleetsAt(String targetId) {
+    final now = ServerClock.now();
+    return {
+      for (final s in _provinceStates.value.values)
+        if (s.ownerId == _uid &&
+            s.awayFleet(now)?.targetId == targetId &&
+            s.awayFleet(now)!.isStationed(now) &&
+            GameRules.canAct(s.navy))
+          s.id,
+    };
+  }
+
+  void _tickFleets() {
+    if (!mounted) return;
+    final now = ServerClock.now();
+    var moving = false;
+    final phases = <String>[];
+    for (final s in _provinceStates.value.values) {
+      final fleet = s.awayFleet(now);
+      if (fleet == null) continue;
+      final stationed = fleet.isStationed(now);
+      if (!stationed) moving = true;
+      phases.add('${s.id}:$stationed:${fleet.returnAt != null}');
+    }
+    if (moving && !_fleetAnim.isAnimating) _fleetAnim.repeat();
+    if (!moving && _fleetAnim.isAnimating) _fleetAnim.stop();
+    final next = phases.join(',');
+    if (next != _fleetPhases) setState(() => _fleetPhases = next);
+  }
+
+  /// Where a ship rests off [near], on the line to [facing] if possible.
+  Offset _waterSpot(Province near, Province facing, double size) =>
+      _waterSpots['${near.id}>${facing.id}'] ??= findWaterOnLine(
+            province: near,
+            toward: facing.anchor,
+            all: _controller.provinces,
+            mapWidth: _controller.mapSize.width,
+            clearance: size * 0.6,
+          ) ??
+          findWaterSpot(
+            target: near,
+            from: facing.anchor,
+            all: _controller.provinces,
+            mapWidth: _controller.mapSize.width,
+            clearance: size * 0.6,
+          );
+
+  /// Every fleet away from port. Other players' fleets show only when headed
+  /// for your land or somewhere you can see. The route is drawn only while
+  /// its naval base is selected.
+  List<FleetVoyage> _fleetVoyages(double size) {
+    final now = ServerClock.now();
+    final width = _controller.mapSize.width;
+    final selectedId = _controller.selectedProvince?.id;
+    final voyages = <FleetVoyage>[];
+    final perTarget = <String, int>{};
+    for (final s in _provinceStates.value.values) {
+      final fleet = s.awayFleet(now);
+      if (fleet == null) continue;
+      final target = _controller.provinceById(fleet.targetId);
+      final base = _controller.provinceById(s.id);
+      if (target == null || base == null) continue;
+      if (s.ownerId != _uid && !_canSee(target.id)) continue;
+      final found = _routeOf(base, target);
+      if (found == null) continue; // still being worked out
+      // No sea route (a fleet sent before this rule): sail straight.
+      var route = found.length > 1
+          ? _trimmed(found, size * 0.6)
+          : [
+              _waterSpot(base, target, size),
+              _waterSpot(target, base, size),
+            ];
+      // The world wraps: keep everything on the base's copy of it.
+      Offset near(Offset p, Offset to) => width > 0
+          ? p - Offset(width * ((p.dx - to.dx) / width).round(), 0)
+          : p;
+      final shift = near(route.first, base.anchor) - route.first;
+      route = [for (final p in route) p + shift];
+      if (found.length <= 1) route.last = near(route.last, route.first);
+      final n = perTarget[target.id] ?? 0;
+      perTarget[target.id] = n + 1;
+      route.last += Offset(n * size * 1.1, 0);
+      voyages.add(FleetVoyage(
+        fleet: fleet,
+        route: route,
+        from: base.anchor,
+        to: near(target.anchor, route.last),
+        color: _players.value[s.ownerId]?.color ?? ConqueraColors.muted,
+        showRoute: s.id == selectedId && !fleet.isStationed(now),
+        navy: s.ownerId == _uid || _canSee(s.id) ? s.navy.floor() : null,
+      ));
+    }
+    return voyages;
+  }
+
+  /// Territories one of your fleets has reached.
+  List<Path> _stationPaths() {
+    final now = ServerClock.now();
+    final ids = {
+      for (final s in _provinceStates.value.values)
+        if (s.ownerId == _uid && s.awayFleet(now)?.isStationed(now) == true)
+          s.awayFleet(now)!.targetId,
+    };
+    return [
+      for (final id in ids)
+        if (_controller.provinceById(id) != null)
+          _controller.provinceById(id)!.path,
+    ];
+  }
+
+  /// A tap while aiming a navy: the fleet sails to the tapped territory.
   Future<void> _onNavalTap() async {
     final baseId = _navalBaseId;
     final target = _controller.selectedProvince;
@@ -2140,52 +2338,53 @@ class _MapScreenState extends State<MapScreen>
       _cancelMissile();
       return;
     }
-    final ownerId = _provinceStates.value[target.id]?.ownerId;
-    if (ownerId == _uid) {
-      _toast('Pick an enemy or unclaimed territory.');
+    // Only the outlined territories react.
+    if (_provinceStates.value[target.id]?.ownerId == _uid ||
+        !_navalReach.contains(target.id)) {
       return;
     }
-    if (!TerritoryTypes.isCoastal(target.id)) {
-      _toast('A navy can only reach coastal territories.');
-      return;
-    }
-    if (!_inNavalRange(baseId, target)) {
-      _toast('Out of range.');
-      return;
-    }
-    if (ownerId == null) {
-      // Unclaimed: buy it with the navy instead of fighting.
-      await _claim(target, navalBaseId: baseId);
-      return;
-    }
+    final base = _controller.provinceById(baseId);
+    if (base == null) return;
+    final width = _controller.mapSize.width;
+    var dx = (target.anchor.dx - base.anchor.dx).abs();
+    if (width > 0) dx = min(dx, width - dx);
+    final distance = width > 0
+        ? Offset(dx, target.anchor.dy - base.anchor.dy).distance / width
+        : 0.0;
+    final travel = GameRules.fleetTravelTime(distance);
 
-    final fighters = await showDialog<Set<String>>(
+    final owner = _players.value[_provinceStates.value[target.id]?.ownerId];
+    final sent = await showDialog<bool>(
       context: context,
-      barrierDismissible: false,
-      builder: (_) => AttackDialog(
-        uid: _uid,
-        targetId: target.id,
+      builder: (_) => SendFleetDialog(
         targetName: target.name,
-        neighborIds: _controller.neighborsOf(target.id),
-        supportLinks: const {},
-        targetVisible: _canSee(target.id),
-        provinceNames: {
-          for (final p in _controller.provinces) p.id: p.name,
-        },
-        provinceStates: _provinceStates,
-        players: _players,
-        navalBaseId: baseId,
+        ownerName: owner?.displayName,
+        ownerColor: owner?.color,
+        travel: travel,
+        send: () => _firestore.sendFleet(
+          gameId: widget.gameId,
+          uid: _uid,
+          baseId: baseId,
+          targetId: target.id,
+          travel: travel,
+        ),
       ),
     );
-    if (fighters == null || !mounted) return;
-    setState(() => _navalBaseId = null);
-    try {
-      await _runBattle(target, fighters, navalBaseId: baseId);
-    } catch (e, st) {
-      debugPrint('Naval battle animation failed: $e');
-      debugPrintStack(stackTrace: st);
-      if (mounted) _endBattle();
-    }
+    if (!mounted) return;
+    // Cancelled: stay in aiming mode so another target can be picked.
+    if (sent == true) _cancelMissile();
+    _controller.clearSelection();
+    if (sent != true) return;
+
+    final popup = _Popup(
+      anchor: target.anchor,
+      lead: 'Sending fleet to ',
+      name: target.name,
+      nameColor: _players.value[_uid]?.color ?? ConqueraColors.accent,
+    );
+    setState(() => _popup = popup);
+    await _popupAnim.forward(from: 0);
+    if (mounted && identical(_popup, popup)) setState(() => _popup = null);
   }
 
   /// A tap while aiming: the tapped territory is the target.
@@ -2680,10 +2879,11 @@ class _MapScreenState extends State<MapScreen>
                     selectedOwnerId != _uid;
                 final isUnclaimed = selected != null && selectedOwnerId == null;
 
-                // Attacking and claiming both need a bordering province of ours.
+                // Attacking and claiming need a land border or a fleet offshore.
                 final canAttack = selected != null &&
                     (isEnemy || isUnclaimed) &&
-                    _myBorderingIds(selected).isNotEmpty;
+                    (_myBorderingIds(selected).isNotEmpty ||
+                        _fleetsAt(selected.id).isNotEmpty);
                 final canSplit = selected == null ||
                     !canAttack ||
                     _canSplitPower(selected, claim: isUnclaimed);
@@ -2825,6 +3025,37 @@ class _MapScreenState extends State<MapScreen>
                                           ),
                                         ),
                                       ),
+                                    IgnorePointer(
+                                      child: RepaintBoundary(
+                                        child: AnimatedBuilder(
+                                          animation: _transform,
+                                          builder: (context, _) => CustomPaint(
+                                            size: sceneSize,
+                                            painter: StationPainter(
+                                              paths: _stationPaths(),
+                                              scale: _transform.value
+                                                  .getMaxScaleOnAxis(),
+                                              wrapWidth: mapSize.width,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                    IgnorePointer(
+                                      child: RepaintBoundary(
+                                        child: CustomPaint(
+                                          size: sceneSize,
+                                          painter: FleetPainter(
+                                            voyages: _fleetVoyages(
+                                                _iconPxAtMinZoom / baseScale),
+                                            repaint: _fleetAnim,
+                                            size:
+                                                _iconPxAtMinZoom / baseScale,
+                                            wrapWidth: mapSize.width,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
                                     IgnorePointer(
                                       child: RepaintBoundary(
                                         child: CustomPaint(
@@ -3029,7 +3260,7 @@ class _MapScreenState extends State<MapScreen>
                                     ? GameRules.navyColor
                                     : ConqueraColors.danger,
                                 useReadyAt: selectedState?.isNavalBase == true
-                                    ? attackReadyAt
+                                    ? null
                                     : selectedState?.missileReadyAt,
                                 useCost: GameRules.missileRadiusOf(
                                           selectedState?.buildingType ?? '',
@@ -3038,7 +3269,7 @@ class _MapScreenState extends State<MapScreen>
                                     ? _missileCostOf(selected.id)
                                     : null,
                                 useEnabled: selectedState?.isNavalBase == true
-                                    ? GameRules.canAct(selectedState!.navy)
+                                    ? true
                                     : (_players.value[_uid]
                                                 ?.goldAt(ServerClock.now()) ??
                                             0) >=

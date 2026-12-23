@@ -39,9 +39,8 @@ class AttackDialog extends StatefulWidget {
   final ValueListenable<Map<String, ProvinceState>> provinceStates;
   final ValueListenable<Map<String, PlayerState>> players;
 
-  /// Set for a naval attack: the naval base whose navy fights (instead of
-  /// the bordering provinces).
-  final String? navalBaseId;
+  /// Naval bases whose fleets rest off the target and join the attack.
+  final Set<String> fleetBaseIds;
 
   const AttackDialog({
     super.key,
@@ -54,7 +53,7 @@ class AttackDialog extends StatefulWidget {
     required this.provinceNames,
     required this.provinceStates,
     required this.players,
-    this.navalBaseId,
+    this.fleetBaseIds = const {},
   });
 
   @override
@@ -100,16 +99,7 @@ class _AttackDialogState extends State<AttackDialog> {
     final fighters = <String>{};
     final direct = <({String text, int power})>[];
     final ownedBorders = <String>{};
-    final baseId = widget.navalBaseId;
-    if (baseId != null) {
-      // Naval attack: only the base's navy fights.
-      final navy = states[baseId]?.navy ?? 0;
-      if (GameRules.canAct(navy)) {
-        fighters.add(baseId);
-        power += navy;
-      }
-    }
-    for (final id in baseId != null ? const <String>[] : widget.neighborIds) {
+    for (final id in widget.neighborIds) {
       final state = states[id];
       if (state != null && state.ownerId == widget.uid) {
         // Still counts as a bordering province a barracks can link to, but
@@ -125,7 +115,7 @@ class _AttackDialogState extends State<AttackDialog> {
       }
     }
     final support = <({String text, int power, IconData? icon})>[];
-    if (baseId == null) widget.supportLinks.forEach((id, links) {
+    widget.supportLinks.forEach((id, links) {
       if (widget.neighborIds.contains(id)) return;
       final state = states[id];
       if (state == null || state.ownerId != widget.uid) return;
@@ -142,16 +132,24 @@ class _AttackDialogState extends State<AttackDialog> {
     });
     direct.sort((a, b) => b.power.compareTo(a.power));
     support.sort((a, b) => b.power.compareTo(a.power));
+    // Fleets add their navy on top of whatever attacks by land.
+    final landAttack = fighters.isNotEmpty;
+    final fleets = <_Line>[];
+    for (final id in widget.fleetBaseIds) {
+      final navy = states[id]?.navy ?? 0;
+      if (!GameRules.canAct(navy)) continue;
+      fighters.add(id);
+      power += navy;
+      fleets.add(_Line(
+        '${widget.provinceNames[id] ?? id} fleet  ${navy.floor()}',
+        icon: Icons.sailing,
+      ));
+    }
     _fighterIds = fighters;
     _involved = [
-      if (baseId != null)
-        _Line(
-          '${widget.provinceNames[baseId] ?? baseId}  '
-          '${(states[baseId]?.navy ?? 0).floor()} navy',
-          icon: Icons.sailing,
-        ),
       for (final d in direct) _Line(d.text),
       for (final s in support) _Line(s.text, icon: s.icon),
+      ...fleets,
     ];
 
     final target = states[widget.targetId];
@@ -164,7 +162,7 @@ class _AttackDialogState extends State<AttackDialog> {
     var supportPower = 0.0;
     final defenderSupport = <({String text, int power, IconData? icon})>[];
     final defenderId = target?.ownerId;
-    if (defenderId != null && baseId == null) {
+    if (defenderId != null && landAttack) {
       for (final id in widget.neighborIds) {
         if (id == widget.targetId) continue;
         final state = states[id];
@@ -241,9 +239,7 @@ class _AttackDialogState extends State<AttackDialog> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  widget.navalBaseId != null
-                      ? 'Naval attack on ${widget.targetName}'
-                      : 'Attack ${widget.targetName}',
+                  'Attack ${widget.targetName}',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: ConqueraText.title,
@@ -261,8 +257,6 @@ class _AttackDialogState extends State<AttackDialog> {
                           color: _me?.color,
                         ),
                         power: _attackPower,
-                        powerColor:
-                            widget.navalBaseId != null ? GameRules.navyColor : null,
                         lines: _involved,
                       ),
                     ),
@@ -333,9 +327,7 @@ class _AttackDialogState extends State<AttackDialog> {
                   : ConqueraColors.divider,
             ),
           ),
-          child: Text(
-            widget.navalBaseId != null ? 'Launch naval attack' : 'Confirm attack',
-          ),
+          child: const Text('Confirm attack'),
         ),
       ],
     );
@@ -412,9 +404,7 @@ class _AttackDialogState extends State<AttackDialog> {
   /// weak or winning attack needs no text: the bar already says it.
   Widget _warning() {
     return Text(
-      widget.navalBaseId != null
-          ? 'Your navy has no power.'
-          : 'Your bordering provinces have no power.',
+      'Your bordering provinces have no power.',
       style: ConqueraText.label.copyWith(color: ConqueraColors.danger),
     );
   }

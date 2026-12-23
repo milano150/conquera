@@ -17,10 +17,33 @@ beta 1.1
 beta 1.2
 
 - db to server approach
-- much larger map
+- much larger map integration
+- cloud functions logic
+- complete performance revamp
+- google sign in auth
+- protection from old servers and offline servers
 - better insurgency
-- sounds off setting, (spotify problem)
-- no landscape
+- better loading screen
+- more surveilance buildings
+- notification menu reordering
+- trade buildings
+- ADVANCED NAVY
+- naval final touches, notifications, reroute timing, total timing, max power
+- maintanance fee instead of tax
+
+You can't stop people modifying an APK, so the fix is to make a modified one useless: the app loses permission to write game data, and only your server can.
+
+Upgrade to Blaze, which Cloud Functions requires.
+Write functions for each action (join, claim, attack, build, missile, trade). Each one checks who's calling, verifies ownership, gold, borders and cooldowns using server time, then writes the result.
+Change the app to call those functions instead of running transactions itself.
+Lock the rules once every action has moved:
+match /games/{document=**} {
+  allow read: if request.auth != null;
+  allow write: if false;
+}
+Turn on App Check with Play Integrity. It blocks most requests from tampered or fake apps, but treat it as an extra layer, not the fix.
+Force old APKs out wit
+
 
 
 

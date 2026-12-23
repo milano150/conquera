@@ -513,8 +513,8 @@ class GameRules {
     id: 'market',
     name: 'Market',
     icon: Icons.storefront,
-    cost: 40,
-    goldPerPartnerPerSec: 0.00008,
+    cost: 60,
+    goldPerPartnerPerSec: 0.0002,
     details: 'Earns gold for every bordering territory you own (sea links '
         'count). Needs at least one neighbor.',
   );
@@ -677,14 +677,14 @@ class GameRules {
     icon: Icons.directions_boat,
     cost: 300,
     site: BuildSite.coastal,
-    navalRadius: 0.05,
+    navalRadius: 0.075,
     useIcon: Icons.sailing,
-    effect: 'Navy attacks in range',
-    details: 'Holds a navy (up to 200 power, bought in Reinforce) that can '
-        'attack coastal enemy territories inside its range, even without a '
-        'border, or claim unclaimed coastal territories there (costs gold and '
-        '1 navy). Select the base and press the blue button. A naval attack '
-        'starts the attack cooldown.',
+    effect: 'Sends a fleet across the sea',
+    details: 'Holds a navy (up to 200 power). Press the blue button to add '
+        'navy, send the fleet or call it back. A fleet sails to a coastal '
+        'territory, taking longer the farther it is. Once there you can attack '
+        'it (or claim it, if unclaimed), and the fleet adds its power to any '
+        'attack on it, including a land attack.',
   );
 
   /// Boosts a bordering naval base: +100 navy capacity and +25% naval range
@@ -729,6 +729,13 @@ class GameRules {
   static double navalRadiusWith(String buildingType, int shipyards) =>
       navalRadiusOf(buildingType) *
       (1 + rangePerShipyard * shipyards.clamp(0, maxShipyards));
+
+  /// How long a fleet sails [distance] (a fraction of the map width). The
+  /// trip home takes the same time.
+  static Duration fleetTravelTime(double distance) => Duration(
+      seconds: (_n('fleetBaseSeconds', 20) +
+              _n('fleetSecondsPerMapWidth', 1200) * distance)
+          .round());
 
   /// Blue used for everything naval.
   static const Color navyColor = Color(0xFF2E7BEA);
