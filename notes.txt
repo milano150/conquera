@@ -25,15 +25,17 @@ b- better how to (dont be lazy)
 - google sign in auth
 - protection from old servers and offline servers
 b- better insurgency
-- better loading screen
+- better loading screen /
 - more surveilance buildings
-- notification menu reordering
-b- trade buildings
-b- ADVANCED NAVY
-- naval final touches, notifications, reroute timing, total timing, max power
-- maintanance fee instead of tax
+- notification menu reordering /
+b- trade buildings /
+b- ADVANCED NAVY /
+- naval final touches, notifications, reroute timing, total timing, max power /
+- maintanance fee instead of tax /
 - income screen and player screen update
 - de ai-ify
+- in-game rate maps
+- BALANCE EVERYTHING AT LAST
 
 You can't stop people modifying an APK, so the fix is to make a modified one useless: the app loses permission to write game data, and only your server can.
 

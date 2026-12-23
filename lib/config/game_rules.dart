@@ -714,7 +714,7 @@ class GameRules {
     navalRadius: 0.075,
     useIcon: Icons.sailing,
     effect: 'Sends a fleet across the sea',
-    details: 'Holds a navy (up to 200 power). Press the blue button to add '
+    details: 'Holds a navy (up to 500 power). Press the blue button to add '
         'navy, send the fleet or call it back. A fleet sails to a coastal '
         'territory, taking longer the farther it is. Once there you can attack '
         'it (or claim it, if unclaimed), and the fleet adds its power to any '
@@ -764,7 +764,7 @@ class GameRules {
 
   static const Duration portCooldown = Duration(hours: 1);
 
-  /// Boosts a bordering naval base: +100 navy capacity and +25% naval range
+  /// Boosts a bordering naval base: +150 navy capacity and +25% naval range
   /// per shipyard, counting at most [maxShipyards] of them. Can only be
   /// built next to a naval base of the same owner.
   static const BuildingDef shipyard = BuildingDef(
@@ -776,8 +776,8 @@ class GameRules {
     requiresNeighbor: {'naval_base'},
     effect: 'Boosts a bordering naval base',
     details: 'Must be built next to one of your naval bases. Each shipyard '
-        'next to a naval base adds 100 navy capacity and 25% naval range. '
-        'Two shipyards give +200 capacity and +50% range. Only 2 count per '
+        'next to a naval base adds 150 navy capacity and 25% naval range. '
+        'Two shipyards give +300 capacity and +50% range. Only 2 count per '
         'naval base, more have no extra effect.',
   );
 
@@ -785,7 +785,7 @@ class GameRules {
   static const int maxShipyards = 2;
 
   /// Navy capacity added per shipyard.
-  static const double navyPerShipyard = 100;
+  static const double navyPerShipyard = 150;
 
   /// Naval range added per shipyard, as a share of the base range.
   static const double rangePerShipyard = 0.25;
@@ -818,7 +818,7 @@ class GameRules {
   static const Color navyColor = Color(0xFF2E7BEA);
 
   /// Most navy power a single naval base can hold.
-  static const double maxNavy = 200;
+  static const double maxNavy = 500;
 
   /// Ships bought in the Reinforce window of a naval base. Much costlier per
   /// point of power than land units (2.0 / 1.8 / 1.6 gold per power).

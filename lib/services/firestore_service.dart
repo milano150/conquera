@@ -1149,8 +1149,11 @@ class FirestoreService {
       final fleet = base.awayFleet(now);
       if (base.ownerId != uid || fleet == null) return 'No fleet to call back.';
       if (fleet.isReturning()) return 'Your fleet is already on its way back.';
+      // Turning round early: the way back takes as long as the way out so far.
+      final out = now.difference(fleet.departAt);
+      final back = out < fleet.travelTime ? out : fleet.travelTime;
       tx.update(baseRef, {
-        'fleet.returnAt': Timestamp.fromDate(now.add(fleet.travelTime)),
+        'fleet.returnAt': Timestamp.fromDate(now.add(back)),
       });
       return null;
     });

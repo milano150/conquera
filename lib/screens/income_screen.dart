@@ -292,6 +292,10 @@ class _IncomeScreenState extends State<IncomeScreen> {
           children: [
             _hero(perSec, me.goldAt(ServerClock.now())),
             _section(
+              'TERRITORIAL GOLD',
+              child: _storage(mine, me.goldAt(ServerClock.now())),
+            ),
+            _section(
               'MAINTENANCE',
               child: _upkeep(earnings.length, sum),
             ),
@@ -359,6 +363,110 @@ class _IncomeScreenState extends State<IncomeScreen> {
 
   static String _signed(double v) =>
       '${v < 0 ? '-' : '+'}${_amount(v.abs())}';
+
+  /// How the bank is spread over the territories, which is also what an
+  /// attacker takes on annexing each one.
+  Widget _storage(List<ProvinceState> mine, double gold) {
+    if (mine.isEmpty) return Text('No territories yet.', style: _label);
+    final vaults =
+        mine.where((p) => p.buildingType == GameRules.vault.id).length;
+    final treasuries =
+        mine.where((p) => p.buildingType == GameRules.treasury.id).length;
+    final held = [
+      for (final p in mine)
+        (
+          name: widget.provinceNames[p.id] ?? p.id,
+          type: p.buildingType,
+          count: 1,
+          amount: GameRules.lootFor(
+            gold: gold,
+            territories: mine.length,
+            buildingType: p.buildingType,
+            vaults: vaults,
+            treasuries: treasuries,
+          ),
+        ),
+    ]..sort((a, b) {
+        final c = b.amount.compareTo(a.amount);
+        return c != 0 ? c : a.name.compareTo(b.name);
+      });
+
+    // Vaults and treasuries get their own row. The others share one when
+    // they all hold the same.
+    bool special(String type) =>
+        type == GameRules.vault.id || type == GameRules.treasury.id;
+    final rest = held.where((h) => !special(h.type)).toList();
+    final same = rest.length > 1 &&
+        rest.every((h) => (h.amount - rest.first.amount).abs() < 0.000001);
+    final rows = !same
+        ? held
+        : [
+            ...held.where((h) => special(h.type)),
+            (
+              name: rest.length == held.length
+                  ? 'All territories'
+                  : 'Remaining',
+              type: rest.first.type,
+              count: rest.length,
+              amount: rest.first.amount,
+            ),
+          ];
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (final h in rows)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Row(
+              children: [
+                Icon(
+                  h.type == GameRules.vault.id
+                      ? GameRules.vault.icon
+                      : h.type == GameRules.treasury.id
+                          ? GameRules.treasury.icon
+                          : Icons.place_outlined,
+                  size: 16,
+                  color: h.type == GameRules.vault.id ||
+                          h.type == GameRules.treasury.id
+                      ? _ink
+                      : _muted,
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    h.type == GameRules.vault.id
+                        ? '${h.name} · vault'
+                        : h.type == GameRules.treasury.id
+                            ? '${h.name} · treasury'
+                            : h.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: _value,
+                  ),
+                ),
+                const GoldIcon(size: 14),
+                const SizedBox(width: 5),
+                Text(
+                  h.count > 1
+                      ? '${_amount(h.amount.floorToDouble())} × ${h.count}'
+                      : _amount(h.amount.floorToDouble()),
+                  style: _num,
+                ),
+                SizedBox(
+                  width: 46,
+                  child: Text(
+                    '${gold > 0 ? (h.amount * h.count / gold * 100).round() : 0}%',
+                    textAlign: TextAlign.right,
+                    style: _label,
+                  ),
+                ),
+              ],
+            ),
+          ),
+      ],
+    );
+  }
 
   Widget _upkeep(int land, double gross) {
     final cost = GameRules.maintenancePerSec(land);

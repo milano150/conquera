@@ -805,12 +805,14 @@ class _MapScreenState extends State<MapScreen>
       if (province != null) owned.add(province);
     }
     if (owned.isEmpty || _viewport.isEmpty) return null;
+    // Far-off outliers shouldn't drag the view away from the empire's heart.
+    final main = _mainCluster(owned);
 
     // The world wraps: measure every territory from the first one, the
     // short way round.
-    final refX = owned.first.anchor.dx;
-    var box = Rect.fromCircle(center: owned.first.anchor, radius: 0);
-    for (final p in owned) {
+    final refX = main.first.anchor.dx;
+    var box = Rect.fromCircle(center: main.first.anchor, radius: 0);
+    for (final p in main) {
       var x = p.anchor.dx;
       if (width > 0) x -= width * ((x - refX) / width).round();
       box = box.expandToInclude(
@@ -818,8 +820,8 @@ class _MapScreenState extends State<MapScreen>
     }
 
     final double fit;
-    if (owned.length == 1) {
-      final side = max(owned.first.bounds.longestSide, 1.0);
+    if (main.length == 1) {
+      final side = max(main.first.bounds.longestSide, 1.0);
       fit = min(_viewport.width, _viewport.height) * 0.25 / side;
     } else {
       fit = min(
@@ -832,6 +834,39 @@ class _MapScreenState extends State<MapScreen>
       box.center,
       fit.clamp(minZoom * 1.15, minZoom * _eyeMaxZoom).toDouble(),
     );
+  }
+
+  /// The biggest group of territories that border each other or sit close
+  /// together. Equal sizes are settled by total power.
+  List<Province> _mainCluster(List<Province> owned) {
+    final width = _controller.mapSize.width;
+    final near = width * 0.06;
+    bool linked(Province a, Province b) {
+      if (_controller.neighborsOf(a.id).contains(b.id)) return true;
+      var dx = (a.anchor.dx - b.anchor.dx).abs();
+      if (width > 0) dx = min(dx, width - dx);
+      final dy = a.anchor.dy - b.anchor.dy;
+      return dx * dx + dy * dy <= near * near;
+    }
+
+    double power(List<Province> group) => group.fold(
+        0, (sum, p) => sum + (_provinceStates.value[p.id]?.troops ?? 0));
+
+    final left = List<Province>.of(owned);
+    var best = <Province>[];
+    while (left.isNotEmpty) {
+      final group = [left.removeLast()];
+      for (var i = 0; i < group.length; i++) {
+        final found = left.where((p) => linked(group[i], p)).toList();
+        group.addAll(found);
+        left.removeWhere(found.contains);
+      }
+      if (group.length > best.length ||
+          (group.length == best.length && power(group) > power(best))) {
+        best = group;
+      }
+    }
+    return best;
   }
 
   /// One smooth pan and zoom to the centre of the player's empire. Does
@@ -2622,6 +2657,14 @@ class _MapScreenState extends State<MapScreen>
       if (fleet == null) continue;
       final stationed = fleet.isStationed(now);
       if (!stationed) moving = true;
+      if (stationed && s.ownerId == _uid) {
+        _notifs.fleetArrived(
+          'f_${s.id}_${fleet.departAt.millisecondsSinceEpoch}',
+          uid: _uid,
+          targetId: fleet.targetId,
+          at: fleet.arriveAt,
+        );
+      }
       phases.add('${s.id}:$stationed:${fleet.returnAt != null}');
     }
     if (moving && !_fleetAnim.isAnimating) _fleetAnim.repeat();
@@ -2713,8 +2756,36 @@ class _MapScreenState extends State<MapScreen>
     ];
   }
 
-  FleetPainter _fleetPainter(double size, double wrapWidth) {
+  /// The ships as last drawn, and their icon size, for tapping them.
+  List<FleetVoyage> _voyages = const [];
+  double _shipSize = 0;
+
+  /// The naval base of your fleet under [point], if any.
+  Province? _fleetBaseAt(Offset point, double scale) {
+    final now = ServerClock.now();
+    final width = _controller.mapSize.width;
+    final reach = max(_shipSize * 0.7, 20 / scale);
+    for (final v in _voyages) {
+      if (!v.mine) continue;
+      final delta = v.at(v.fleet.progress(now)).$1 - point;
+      var dx = delta.dx;
+      if (width > 0) dx -= width * (dx / width).round();
+      if (dx * dx + delta.dy * delta.dy > reach * reach) continue;
+      for (final s in _provinceStates.value.values) {
+        final fleet = s.awayFleet(now);
+        if (s.ownerId == _uid && fleet?.departAt == v.fleet.departAt) {
+          return _controller.provinceById(s.id);
+        }
+      }
+    }
+    return null;
+  }
+
+  FleetPainter _fleetPainter(
+      double size, double wrapWidth, double powerMinScale) {
     final voyages = _fleetVoyages(size);
+    _voyages = voyages;
+    _shipSize = size;
     // Only tick while there is a route to move.
     if (!voyages.any((v) => v.showRoute)) {
       _routeFlow.stop();
@@ -2723,6 +2794,9 @@ class _MapScreenState extends State<MapScreen>
     }
     return FleetPainter(
       voyages: voyages,
+      transform: _transform,
+      powerMinScale: powerMinScale,
+      numberSize: _powerPxAtPowerZoom / powerMinScale,
       flow: _routeFlow,
       repaint: _fleetAnim,
       size: size,
@@ -3109,10 +3183,13 @@ class _MapScreenState extends State<MapScreen>
       // the first one.
       final p = e.localPosition;
       final w = _controller.mapSize.width;
-      _controller.selectAt(
-        w > 0 ? Offset(p.dx % w, p.dy) : p,
-        scale: _transform.value.getMaxScaleOnAxis(),
-      );
+      var point = w > 0 ? Offset(p.dx % w, p.dy) : p;
+      final scale = _transform.value.getMaxScaleOnAxis();
+      // Tapping your fleet selects the base it sailed from.
+      if (_navalBaseId == null && _missileSiloId == null) {
+        point = _fleetBaseAt(point, scale)?.anchor ?? point;
+      }
+      _controller.selectAt(point, scale: scale);
       if (_panelHidden) setState(() => _panelHidden = false);
       if (_missileSiloId != null) _onMissileTap();
       if (_navalBaseId != null) _onNavalTap();
@@ -3541,7 +3618,8 @@ class _MapScreenState extends State<MapScreen>
                                           size: sceneSize,
                                           painter: _fleetPainter(
                                               _iconPxAtMinZoom / baseScale,
-                                              mapSize.width),
+                                              mapSize.width,
+                                              powerMinScale),
                                         ),
                                       ),
                                     ),

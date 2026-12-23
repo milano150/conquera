@@ -238,36 +238,52 @@ class FleetPainter extends CustomPainter {
   /// Drives the dashes along a shown route.
   final Animation<double> flow;
 
+  /// The camera, the zoom at which numbers show, and their height.
+  final ValueListenable<Matrix4> transform;
+  final double powerMinScale;
+  final double numberSize;
+
   FleetPainter({
     required this.voyages,
+    required this.transform,
+    required this.powerMinScale,
+    required this.numberSize,
     required this.size,
     required this.flow,
     this.wrapWidth = 0,
     required Listenable repaint,
-  }) : super(repaint: Listenable.merge([repaint, flow]));
+  }) : super(repaint: Listenable.merge([repaint, flow, transform]));
 
-  /// The navy figure above a ship, blue with a white edge.
+  /// 0 (zoomed out) to 1, matching how territory power fades in.
+  double get _numberOpacity {
+    final from = powerMinScale * 0.8;
+    final t = ((transform.value.getMaxScaleOnAxis() - from) /
+            (powerMinScale - from))
+        .clamp(0.0, 1.0);
+    return t * t * (3 - 2 * t);
+  }
+
+  /// The navy figure above a ship, sized like a territory's power.
   void _drawNavy(Canvas canvas, Offset ship, int navy) {
-    for (final outline in [true, false]) {
-      final text = TextPainter(
-        textDirection: TextDirection.ltr,
-        text: TextSpan(
-          text: '$navy',
-          style: TextStyle(
-            fontSize: size * 0.75,
-            fontWeight: FontWeight.w800,
-            foreground: Paint()
-              ..style = outline ? PaintingStyle.stroke : PaintingStyle.fill
-              ..strokeWidth = size * 0.14
-              ..color = outline ? Colors.white : GameRules.navyColor,
-          ),
+    final opacity = _numberOpacity;
+    if (opacity <= 0) return;
+    final painter = TextPainter(
+      textDirection: TextDirection.ltr,
+      text: TextSpan(
+        text: '$navy',
+        style: ConqueraText.label.copyWith(
+          fontSize: 100,
+          letterSpacing: 0,
+          fontWeight: FontWeight.w600,
+          color: GameRules.navyColor.withAlpha((255 * opacity).round()),
         ),
-      )..layout();
-      text.paint(
-        canvas,
-        ship - Offset(text.width / 2, size * 0.55 + text.height),
-      );
-    }
+      ),
+    )..layout();
+    canvas.save();
+    canvas.translate(ship.dx, ship.dy - size * 0.45);
+    canvas.scale(numberSize / 100);
+    painter.paint(canvas, Offset(-painter.width / 2, -painter.height));
+    canvas.restore();
   }
 
   @override

@@ -46,9 +46,15 @@ class Fleet {
     double share(Duration d) => (d.inMilliseconds / total).clamp(0.0, 1.0);
     final back = returnAt;
     if (back == null) return share(now.difference(departAt));
-    final turnedAt = back.subtract(travelTime);
-    return share(turnedAt.difference(departAt)) *
-        (1 - share(now.difference(turnedAt)));
+    // Called back early, the trip home equals the trip out, so the turn was
+    // halfway between leaving and docking. Otherwise it took a full trip.
+    final whole = back.difference(departAt);
+    final turnedAt = whole < travelTime * 2
+        ? departAt.add(whole ~/ 2)
+        : back.subtract(travelTime);
+    return (share(turnedAt.difference(departAt)) -
+            share(now.difference(turnedAt)))
+        .clamp(0.0, 1.0);
   }
   bool isReturning() => returnAt != null;
   bool isDocked(DateTime now) => returnAt != null && !now.isBefore(returnAt!);

@@ -23,6 +23,7 @@ enum NotificationKind {
   invaded,
   missile,
   overthrown,
+  fleetArrived,
 }
 
 /// One thing that happened to the player.
@@ -81,6 +82,7 @@ class NotificationsController {
   DateTime? _readAt;
   List<GameNotification> _attacks = const [];
   List<GameNotification> _missiles = const [];
+  final Map<String, GameNotification> _arrivals = {};
   final List<StreamSubscription<dynamic>> _subs = [];
   bool _loaded = false;
   bool _disposed = false;
@@ -170,12 +172,30 @@ class NotificationsController {
 
   }
 
+  /// Your own fleet reached [targetId]. Safe to call again for the same trip.
+  void fleetArrived(
+    String id, {
+    required String uid,
+    required String targetId,
+    required DateTime at,
+  }) {
+    if (_disposed || _arrivals.containsKey(id)) return;
+    _arrivals[id] = GameNotification(
+      id: id,
+      kind: NotificationKind.fleetArrived,
+      at: at,
+      attackerId: uid,
+      targetId: targetId,
+    );
+    _rebuild();
+  }
+
   void _rebuild() {
     if (!_loaded || _disposed) return;
     final readAt = _readAt!;
     final now = ServerClock.now();
     final list = [
-      for (final n in [..._attacks, ..._missiles])
+      for (final n in [..._attacks, ..._missiles, ..._arrivals.values])
         if (debugShowAll || n.at.isAfter(readAt)) n,
     ]..sort((a, b) => a.at.compareTo(b.at));
     unread.value = list;
@@ -320,9 +340,9 @@ class _NotificationsDialogState extends State<NotificationsDialog> {
   @override
   void initState() {
     super.initState();
-    // Newest first when opened; later arrivals are added at the end so the
+    // Oldest first; later arrivals are added at the end so the
     // slide being read never shifts under the user.
-    _items = widget.controller.unread.value.reversed.toList();
+    _items = widget.controller.unread.value.toList();
     widget.controller.unread.addListener(_onChanged);
   }
 
@@ -589,6 +609,7 @@ class _Pamphlet extends StatelessWidget {
         final color = _hex(p?.colorHex ?? item.attackerColor);
         final territory = province?.name ?? item.targetId;
         final kind = item.kind;
+        final arrived = kind == NotificationKind.fleetArrived;
         final invasion = kind == NotificationKind.invaded ||
             kind == NotificationKind.overthrown;
         final missile = kind == NotificationKind.missile;
@@ -607,6 +628,8 @@ class _Pamphlet extends StatelessWidget {
                 : (building != null ? ConqueraColors.danger : null);
           case NotificationKind.overthrown:
             tint = ConqueraColors.danger;
+          case NotificationKind.fleetArrived:
+            tint = null;
         }
 
         final String title = switch (kind) {
@@ -614,6 +637,7 @@ class _Pamphlet extends StatelessWidget {
             item.won ? ' annexed ' : ' failed to annex ',
           NotificationKind.missile => ' fired a missile at ',
           NotificationKind.overthrown => ' overthrew you in ',
+          NotificationKind.fleetArrived => ' reached ',
         };
 
         final String? detail =
@@ -621,13 +645,16 @@ class _Pamphlet extends StatelessWidget {
         final detailColor =
             destroyed ? ConqueraColors.danger : ConqueraColors.muted;
 
-        final tagIcon = (kind == NotificationKind.overthrown
+        final tagIcon = arrived
+            ? Icons.sailing
+            : (kind == NotificationKind.overthrown
                 ? Icons.local_fire_department
                 : (invasion ? Icons.flag : Icons.rocket_launch));
         final tagText = switch (kind) {
           NotificationKind.invaded => 'INVASION',
           NotificationKind.missile => 'MISSILE STRIKE',
           NotificationKind.overthrown => 'COUP',
+          NotificationKind.fleetArrived => 'FLEET ARRIVED',
         };
 
         final Widget art;
@@ -690,7 +717,9 @@ class _Pamphlet extends StatelessWidget {
                       TextSpan(
                         style: ConqueraText.title.copyWith(fontSize: 20),
                         children: [
-                          TextSpan(text: name, style: TextStyle(color: color)),
+                          TextSpan(
+                              text: arrived ? 'Your fleet' : name,
+                              style: TextStyle(color: color)),
                           TextSpan(text: title),
                           TextSpan(text: territory),
                         ],

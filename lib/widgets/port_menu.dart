@@ -305,10 +305,27 @@ class _PortMenuState extends State<PortMenu> {
         _card(Column(children: [
           for (final g in gates)
             row(
-              named(
-                  g.gateClosed ? Icons.block : Icons.traffic,
-                  Chokepoint.at(g.id)?.name ?? g.id,
-                  g.gateClosed ? ConqueraColors.danger : GameRules.gateColor),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  named(
+                      g.gateClosed ? Icons.block : Icons.traffic,
+                      Chokepoint.at(g.id)?.name ?? g.id,
+                      g.gateClosed
+                          ? ConqueraColors.danger
+                          : GameRules.gateColor),
+                  // The territory holding it, and who owns that.
+                  Padding(
+                    padding:
+                        const EdgeInsets.only(left: 16 + ConqueraSpace.sm),
+                    child: Text(
+                      '${widget.provinceNames[g.id] ?? g.id} · '
+                      '${g.ownerId == widget.uid ? 'You' : widget.players.value[g.ownerId]?.displayName ?? 'Unknown'}',
+                      style: ConqueraText.label,
+                    ),
+                  ),
+                ],
+              ),
               '',
               g.gateClosed
                   ? 'Shut'
