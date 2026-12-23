@@ -69,12 +69,16 @@ class MapScreen extends StatefulWidget {
   /// countries, or on Africa.
   final String? focusProvinceId;
 
+  /// Fly in to the player's empire once the map opens (after a countdown).
+  final bool introFlight;
+
   final String assetPath;
 
   const MapScreen({
     super.key,
     required this.gameId,
     this.focusProvinceId,
+    this.introFlight = false,
     this.assetPath = defaultAssetPath,
   });
 
@@ -90,9 +94,17 @@ class _MapScreenState extends State<MapScreen>
   Offset? _pointerDown;
   static const double _tapSlop = 12.0; // screen pixels
 
-  // Zoom limits. The most zoomed-out view is "Africa fills the screen", so
-  // the player can never see the whole planet at once.
+  // Zoom limits. The most zoomed-out view is a part of Africa, so the world
+  // feels big and small territories stay readable.
   static const double _maxScale = 16;
+
+  /// How much closer than "Africa fills the screen" the zoom-out stops.
+  /// Higher = you can't zoom out as far.
+  static const double _zoomOutTighten = 2.3;
+
+  /// The eye button never zooms in more than this many times the most
+  /// zoomed-out view.
+  static const double _eyeMaxZoom = 1.8;
 
   /// How far past Greenland's northern tip / South America's southern tip
   /// the view may go, as a share of the map height. The map wraps sideways
@@ -516,8 +528,16 @@ class _MapScreenState extends State<MapScreen>
   /// Highest and lowest map y the camera may show: the northern tip of
   /// Greenland, and a little past the southern tip of South America.
   (double, double) _verticalLimits() {
-    final zone = _zoneRect;
-    if (zone != null) return (zone.top, zone.bottom);
+    final box = _zoneRect;
+    if (box != null) return (box.top, box.bottom);
+    return _worldLimits();
+  }
+
+  (double, double)? _worldLimitsCache;
+
+  (double, double) _worldLimits() {
+    final cached = _worldLimitsCache;
+    if (cached != null) return cached;
     final map = _controller.mapSize;
     double? north;
     double? south;
@@ -534,7 +554,8 @@ class _MapScreenState extends State<MapScreen>
     }
     final top = (north ?? 0) - map.height * _topMarginFrac;
     final bottom = (south ?? map.height) + map.height * _bottomMarginFrac;
-    return (top, bottom);
+    if (_controller.provinces.isEmpty) return (top, bottom);
+    return _worldLimitsCache = (top, bottom);
   }
 
   /// Gives the camera its rules for this viewport: wrap sideways, stay
@@ -564,8 +585,15 @@ class _MapScreenState extends State<MapScreen>
     if (zone != null) {
       return min(viewport.width / zone.width, viewport.height / zone.height);
     }
+    return _baseScaleFor(viewport);
+  }
 
-    final limits = _verticalLimits();
+  /// The widest view of a small empire, and the free view without land.
+  double _baseScaleFor(Size viewport) {
+    final map = _controller.mapSize;
+    if (map.isEmpty || viewport.isEmpty) return 1.0;
+
+    final limits = _worldLimits();
     var scale = max(
       viewport.width / map.width,
       viewport.height / (limits.$2 - limits.$1),
@@ -577,7 +605,7 @@ class _MapScreenState extends State<MapScreen>
         min(viewport.width / africa.width, viewport.height / africa.height),
       );
     }
-    return scale;
+    return scale * _zoomOutTighten;
   }
 
   /// Starts at the zoomed-out limit, centered on Africa. Runs on first
@@ -586,12 +614,15 @@ class _MapScreenState extends State<MapScreen>
     final map = _controller.mapSize;
     if (map.isEmpty || viewport.isEmpty) return;
 
+    _configureCamera(viewport);
     final scale = _minScaleFor(viewport);
 
     // Start on the player's own land if we know where it is, otherwise on
     // Africa. A player who just spawned starts zoomed out on Africa and
     // then flies in slowly to their country (see _spawnFlight).
-    final justSpawned = widget.focusProvinceId != null && !_spawnFlightDone;
+    final justSpawned =
+        (widget.focusProvinceId != null || widget.introFlight) &&
+            !_spawnFlightDone;
     final focus = _zoneRect?.center ??
         (justSpawned ? null : _homePoint()) ??
         _africaRect()?.center ??
@@ -618,7 +649,17 @@ class _MapScreenState extends State<MapScreen>
     _spawnFlightDone = true;
     final id = widget.focusProvinceId;
     final target = id == null ? null : _controller.provinceById(id);
-    if (target == null) return;
+    if (target == null) {
+      // Opened from the countdown: wait to learn which land is ours.
+      for (var i = 0; i < 100 && mounted && !_dataReady.value; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 900));
+      if (mounted) {
+        await _zoomToEmpire(duration: const Duration(milliseconds: 3000));
+      }
+      return;
+    }
     await Future<void>.delayed(const Duration(milliseconds: 900));
     if (!mounted) return;
 
@@ -634,6 +675,114 @@ class _MapScreenState extends State<MapScreen>
     } finally {
       _cam.duration = normal;
     }
+  }
+
+  /// The middle of the player's land and the zoom that shows it. Null if
+  /// they own nothing.
+  (Offset, double)? _empireView() {
+    final width = _controller.mapSize.width;
+    final owned = <Province>[];
+    for (final e in _provinceStates.value.entries) {
+      if (e.value.ownerId != _uid) continue;
+      final province = _controller.provinceById(e.key);
+      if (province != null) owned.add(province);
+    }
+    if (owned.isEmpty || _viewport.isEmpty) return null;
+
+    // The world wraps: measure every territory from the first one, the
+    // short way round.
+    final refX = owned.first.anchor.dx;
+    var box = Rect.fromCircle(center: owned.first.anchor, radius: 0);
+    for (final p in owned) {
+      var x = p.anchor.dx;
+      if (width > 0) x -= width * ((x - refX) / width).round();
+      box = box.expandToInclude(
+          Rect.fromCircle(center: Offset(x, p.anchor.dy), radius: 0));
+    }
+
+    final double fit;
+    if (owned.length == 1) {
+      final side = max(owned.first.bounds.longestSide, 1.0);
+      fit = min(_viewport.width, _viewport.height) * 0.25 / side;
+    } else {
+      fit = min(
+        _viewport.width * 0.5 / max(box.width, 1.0),
+        _viewport.height * 0.4 / max(box.height, 1.0),
+      );
+    }
+    final minZoom = _minScaleFor(_viewport);
+    return (
+      box.center,
+      fit.clamp(minZoom * 1.15, minZoom * _eyeMaxZoom).toDouble(),
+    );
+  }
+
+  /// One smooth pan and zoom to the centre of the player's empire. Does
+  /// nothing if the view is already there.
+  Future<void> _zoomToEmpire({
+    Duration duration = const Duration(milliseconds: 850),
+  }) async {
+    final view = _empireView();
+    if (view == null) return;
+    final (centre, scale) = view;
+    if (_isShowing(centre, scale)) return;
+    final normal = _cam.duration;
+    _cam.duration = duration;
+    try {
+      await _flyCamera(centre, scale);
+    } finally {
+      _cam.duration = normal;
+    }
+  }
+
+  /// True if the camera already shows [centre] at [scale].
+  bool _isShowing(Offset centre, double scale) {
+    final current = _transform.value.getMaxScaleOnAxis();
+    if ((current / scale - 1).abs() > 0.01) return false;
+
+    // Near the top or bottom of the map the camera can't centre exactly, so
+    // compare with where it would actually stop.
+    final (top, bottom) = _verticalLimits();
+    final half = _viewport.height / (2 * scale);
+    final y = top + half > bottom - half
+        ? (top + bottom) / 2
+        : centre.dy.clamp(top + half, bottom - half).toDouble();
+
+    final focus = _currentFocus();
+    final width = _controller.mapSize.width;
+    var x = centre.dx;
+    var dx = focus.dx - x;
+    if (width > 0) dx -= width * (dx / width).round();
+    // Within a few screen pixels counts as there.
+    return Offset(dx, focus.dy - y).distance * scale < 4;
+  }
+
+  /// The eye button, top right: replays the opening zoom.
+  Widget _viewButton() {
+    return Positioned(
+      top: ConqueraSpace.md,
+      right: ConqueraSpace.md,
+      child: Material(
+        color: ConqueraColors.surface,
+        elevation: 2,
+        shadowColor: const Color(0x55000000),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+          side: BorderSide(color: ConqueraColors.divider),
+        ),
+        child: InkWell(
+          customBorder: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+          ),
+          onTap: _zoomToEmpire,
+          child: SizedBox(
+            width: NotificationsButton.size,
+            height: NotificationsButton.size,
+            child: Icon(Icons.visibility, size: 21, color: ConqueraColors.ink),
+          ),
+        ),
+      ),
+    );
   }
 
   /// After a respawn: fly to the new starting country.
@@ -1108,51 +1257,6 @@ class _MapScreenState extends State<MapScreen>
 
   Future<void> _claim(Province target, {String? navalBaseId}) async {
     if (_battleRunning) return;
-    final cost = GameRules.claimCostFor(_ownedTerritories);
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        backgroundColor: ConqueraColors.surface,
-        surfaceTintColor: Colors.transparent,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(8),
-          side: BorderSide(color: ConqueraColors.divider),
-        ),
-        title: Text('Claim ${target.name}?', style: ConqueraText.name),
-        content: Text.rich(
-          TextSpan(
-            style: ConqueraText.value,
-            children: [
-              const TextSpan(text: 'It costs '),
-              WidgetSpan(
-                alignment: PlaceholderAlignment.middle,
-                child: GoldAmount(cost, style: ConqueraText.value),
-              ),
-              TextSpan(
-                text: navalBaseId != null ? ' and 1 navy.' : '.',
-              ),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(context).pop(true),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Text('Claim for '),
-                GoldAmount(cost),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-    if (confirmed != true || !mounted) return;
     if (navalBaseId != null) setState(() => _navalBaseId = null);
     await _runClaim(target, navalBaseId: navalBaseId);
   }
@@ -1306,6 +1410,11 @@ class _MapScreenState extends State<MapScreen>
     final maxZoom = max(_maxScale, minZoom * 14);
     final current = _transform.value.getMaxScaleOnAxis();
     final scale = max(current, minScale).clamp(minZoom, maxZoom).toDouble();
+    await _flyCamera(focus, scale);
+  }
+
+  /// Animates the camera to [focus] at exactly [scale].
+  Future<void> _flyCamera(Offset focus, double scale) async {
 
     // The world wraps: fly to whichever copy of the target is nearest, so
     // the camera takes the short way round. The camera controller keeps the
@@ -1320,7 +1429,7 @@ class _MapScreenState extends State<MapScreen>
 
     _camFromFocus = from;
     _camToFocus = target;
-    _camFromScale = current;
+    _camFromScale = _transform.value.getMaxScaleOnAxis();
     _camToScale = scale;
     await _cam.forward(from: 0);
   }
@@ -2585,11 +2694,16 @@ class _MapScreenState extends State<MapScreen>
                             });
                           }
 
-                          // Can't zoom out past "Africa fills the screen".
+                          // The zoom-out limit (see _zoomOutTighten).
                           final minScale = _minScaleFor(viewport);
-                          final maxScale = max(_maxScale, minScale * 14);
+                          // Icons and zoom-in limit don't change as the
+                          // empire (and so the zoom-out limit) grows.
+                          final baseScale = _zoneHostId != null
+                              ? minScale
+                              : _baseScaleFor(viewport);
+                          final maxScale = max(_maxScale, baseScale * 14);
                           // While hiding, power and buildings show right at the zone's zoom.
-                          final powerMinScale = minScale *
+                          final powerMinScale = baseScale *
                               (_zoneHostId != null ? 0.9 : _powerZoomFactor);
 
                           // Two copies of the world side by side, so the
@@ -2618,15 +2732,15 @@ class _MapScreenState extends State<MapScreen>
                                 height: sceneSize.height,
                                 child: Stack(
                                   children: [
-                                    RepaintBoundary(
-                                      child: CustomPaint(
-                                        size: sceneSize,
-                                        painter: MapPainter(
-                                          provinces: _controller.provinces,
-                                          ownerFillColors: _ownerFillColors(),
-                                          hiddenIds: _hiddenIds,
-                                          wrapWidth: mapSize.width,
-                                        ),
+                                    CachedMapLayer(
+                                      size: sceneSize,
+                                      viewport: viewport,
+                                      transform: _transform,
+                                      painter: MapPainter(
+                                        provinces: _controller.provinces,
+                                        ownerFillColors: _ownerFillColors(),
+                                        hiddenIds: _hiddenIds,
+                                        wrapWidth: mapSize.width,
                                       ),
                                     ),
                                     // Zebra stripes: the hideout is also yours.
@@ -2709,8 +2823,9 @@ class _MapScreenState extends State<MapScreen>
                                           painter: BadgePainter(
                                             badges: _badges(),
                                             transform: _transform,
+                                            viewport: viewport,
                                             powerMinScale: powerMinScale,
-                                            iconSize: _iconPxAtMinZoom / minScale,
+                                            iconSize: _iconPxAtMinZoom / baseScale,
                                             powerSize:
                                                 _powerPxAtPowerZoom / powerMinScale,
                                             wrapWidth: mapSize.width,
@@ -2819,6 +2934,8 @@ class _MapScreenState extends State<MapScreen>
                       ),
                     _attackAlert(),
                     _logButton(),
+                    if (_players.value[_uid]?.insurgentIn == null)
+                      _viewButton(),
                     if (_players.value[_uid]?.insurgentIn != null)
                       Positioned(
                         top: 0,

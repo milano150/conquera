@@ -24,6 +24,10 @@ class LoadingScreen extends StatefulWidget {
   /// A country to center the camera on (the one the player just spawned in).
   final String? focusProvinceId;
 
+  /// True when the countdown just ended: the map flies in to the player's
+  /// empire when it opens.
+  final bool introFlight;
+
   /// True when the app starts with the saved world: first checks that the
   /// world still exists and the player is still in it. If not, this screen
   /// closes and the home screen underneath is shown.
@@ -37,12 +41,14 @@ class LoadingScreen extends StatefulWidget {
     super.key,
     required this.gameId,
     this.focusProvinceId,
+    this.introFlight = false,
     this.validate = false,
   }) : toHome = false;
 
   const LoadingScreen.toHome({super.key})
       : gameId = '',
         focusProvinceId = null,
+        introFlight = false,
         validate = false,
         toHome = true;
 
@@ -171,6 +177,7 @@ class _LoadingScreenState extends State<LoadingScreen>
           gameId: widget.gameId,
           assetPath: mapAsset,
           focusProvinceId: widget.focusProvinceId,
+          introFlight: widget.introFlight,
         ),
       ),
     );

@@ -25,7 +25,7 @@ enum BuildSite {
   /// Island archipelagos only.
   archipelago,
 
-  /// Mountainous territories only (see TerritoryTypes.mountainous).
+  /// High altitude territories only (see TerritoryTypes.mountainous).
   mountainous,
 
   /// Only territories that a rule in building_overrides.dart explicitly
@@ -460,16 +460,16 @@ class GameRules {
         'destroyed or lost, it earns nothing until one is built again.',
   );
 
-  /// Island archipelagos only.
+  /// Small islands only, at a flat 9 gold per hour.
   static const BuildingDef islandResort = BuildingDef(
     id: 'island_resort',
     name: 'Island resort',
     icon: Icons.beach_access,
     cost: 250,
-    goldPerSec: 0.0017,
+    goldPerSec: 0.0025, // 9 gold per hour, the same everywhere
     site: BuildSite.archipelago,
-    details: 'A costly tourist resort with a high income. Only island '
-        'territories can build it.',
+    details: 'A costly tourist resort with a high income. Only small islands '
+        '(smaller than Sri Lanka) can build it.',
   );
 
   /// Diamond-producing territories only.
@@ -587,23 +587,23 @@ class GameRules {
     name: 'Radar',
     icon: Icons.settings_input_antenna,
     cost: 160,
-    revealRadius: 0.06,
+    revealRadius: 0.018,
     effect: 'Reveals nearby area',
     details: 'Shows the buildings and power of every territory inside its '
         'range. Select the radar on the map to see the range.',
   );
 
-  /// A radar with a much larger range; mountain territories only.
+  /// A radar with a much larger range; high altitude territories only.
   static const BuildingDef highAltitudeRadar = BuildingDef(
     id: 'high_altitude_radar',
     name: 'High altitude radar',
     icon: Icons.wifi_tethering,
     cost: 320,
     site: BuildSite.mountainous,
-    revealRadius: 0.12,
+    revealRadius: 0.036,
     effect: 'Reveals a wide area',
     details: 'A radar with double the range. Shows the buildings and power of '
-        'every territory inside its range. Can only be built in mountainous '
+        'every territory inside its range. Can only be built in high altitude '
         'territories. Select it on the map to see the range.',
   );
 
@@ -802,7 +802,11 @@ class GameRules {
         case BuildSite.coastal:
           if (!TerritoryTypes.isCoastal(provinceId)) return false;
         case BuildSite.archipelago:
-          if (!TerritoryTypes.isIslandArchipelago(provinceId)) return false;
+          // Resorts are stricter than rigs: small islands only.
+          final island = building.id == islandResort.id
+              ? TerritoryTypes.isSmallIsland(provinceId)
+              : TerritoryTypes.isIslandArchipelago(provinceId);
+          if (!island) return false;
         case BuildSite.mountainous:
           if (!TerritoryTypes.isMountainous(provinceId)) return false;
         case BuildSite.producer:

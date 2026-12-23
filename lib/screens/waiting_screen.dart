@@ -85,7 +85,8 @@ class _WaitingScreenState extends State<WaitingScreen> {
     Navigator.of(context).pushReplacement(
       FadeRoute<void>(
         settings: const RouteSettings(name: kLightRouteName),
-        builder: (_) => LoadingScreen(gameId: widget.gameId),
+        builder: (_) =>
+            LoadingScreen(gameId: widget.gameId, introFlight: true),
       ),
     );
   }

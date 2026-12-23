@@ -1388,7 +1388,7 @@ class _BuildingInfoDialog extends StatelessWidget {
   String get _where => switch (building.site) {
         BuildSite.coastal => 'Coastal territories',
         BuildSite.archipelago => 'Island territories',
-        BuildSite.mountainous => 'Mountainous territories',
+        BuildSite.mountainous => 'High altitude territories',
         BuildSite.producer => switch (building.id) {
           'diamond_mine' => 'Diamond-mining territories',
           'uranium_mine' => 'Uranium-mining territories',

@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:math';
+import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -35,6 +37,7 @@ class MapPainter extends CustomPainter {
     Color? strokeColor,
     this.strokeWidth = 0.5,
     this.wrapWidth = 0,
+    this.cull,
   })  : _fillColor = fillColor,
         _strokeColor = strokeColor;
 
@@ -42,12 +45,30 @@ class MapPainter extends CustomPainter {
   /// side by side so the map can wrap around horizontally.
   final double wrapWidth;
 
+  /// Only provinces touching this part of the scene are drawn. Null = all.
+  final Rect? cull;
+
+  double _copyShift = 0;
+
+  /// The same layer, drawing only what touches [area].
+  MapPainter culledTo(Rect area) => MapPainter(
+        provinces: provinces,
+        ownerFillColors: ownerFillColors,
+        hiddenIds: hiddenIds,
+        fillColor: _fillColor,
+        strokeColor: _strokeColor,
+        strokeWidth: strokeWidth,
+        wrapWidth: wrapWidth,
+        cull: area,
+      );
+
   @override
   void paint(Canvas canvas, Size size) {
     final copies = wrapWidth > 0 ? 2 : 1;
     for (var i = 0; i < copies; i++) {
       canvas.save();
       canvas.translate(i * wrapWidth, 0);
+      _copyShift = i * wrapWidth;
       _paintOnce(canvas, size);
       canvas.restore();
     }
@@ -65,8 +86,12 @@ class MapPainter extends CustomPainter {
       ..color = strokeColor
       ..strokeWidth = strokeWidth;
 
+    // The visible part, in this copy's coordinates.
+    final visible = cull?.shift(Offset(-_copyShift, 0));
+
     for (final province in provinces) {
       if (hiddenIds.contains(province.id)) continue;
+      if (visible != null && !visible.overlaps(province.bounds)) continue;
       canvas.drawPath(province.path, fillPaint);
 
       final ownerColor = ownerFillColors[province.id];
@@ -127,7 +152,7 @@ class MapPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant MapPainter oldDelegate) {
-    return oldDelegate.provinces.length != provinces.length ||
+    return oldDelegate.cull != cull || oldDelegate.provinces.length != provinces.length ||
         !mapEquals(oldDelegate.ownerFillColors, ownerFillColors) ||
         !setEquals(oldDelegate.hiddenIds, hiddenIds) ||
         oldDelegate.fillColor != fillColor ||
@@ -135,6 +160,282 @@ class MapPainter extends CustomPainter {
         oldDelegate.strokeWidth != strokeWidth ||
         oldDelegate.wrapWidth != wrapWidth;
   }
+}
+
+/// The base layer, smoothed. Territory shapes are never redrawn while the
+/// camera moves: a picture of the whole world is drawn instead, and once
+/// the camera rests, a sharp picture of the visible area is laid on top.
+class CachedMapLayer extends StatefulWidget {
+  final Size size;
+  final Size viewport;
+  final MapPainter painter;
+  final TransformationController transform;
+
+  const CachedMapLayer({
+    super.key,
+    required this.size,
+    required this.viewport,
+    required this.painter,
+    required this.transform,
+  });
+
+  @override
+  State<CachedMapLayer> createState() => _CachedMapLayerState();
+}
+
+class _CachedMapLayerState extends State<CachedMapLayer> {
+  /// Longest side of the world picture, in pixels (limits memory).
+  static const double _maxSide = 4096;
+
+  /// How long the camera must rest before the sharp picture is drawn.
+  static const Duration _settle = Duration(milliseconds: 140);
+
+  /// Extra area around the screen in the sharp picture, on each side.
+  static const double _margin = 0.2;
+
+  final ValueNotifier<int> _repaint = ValueNotifier(0);
+  ui.Image? _world;
+  ui.Image? _sharp;
+  Rect _worldRect = Rect.zero;
+  Rect _sharpRect = Rect.zero;
+  double _worldPpu = 1;
+  double _sharpPpu = 0;
+  double _dpr = 1;
+  Timer? _timer;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.transform.addListener(_onMove);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _dpr = MediaQuery.devicePixelRatioOf(context);
+    _redraw();
+  }
+
+  @override
+  void didUpdateWidget(CachedMapLayer old) {
+    super.didUpdateWidget(old);
+    if (old.transform != widget.transform) {
+      old.transform.removeListener(_onMove);
+      widget.transform.addListener(_onMove);
+    }
+    if (old.size != widget.size ||
+        widget.painter.shouldRepaint(old.painter)) {
+      if (old.size != widget.size || !_patch(old.painter)) _redraw();
+    } else if (old.viewport != widget.viewport) {
+      _onMove();
+    }
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    widget.transform.removeListener(_onMove);
+    _repaint.dispose();
+    _world?.dispose();
+    _sharp?.dispose();
+    super.dispose();
+  }
+
+  void _onMove() {
+    _timer?.cancel();
+    _timer = Timer(_settle, _renderSharp);
+  }
+
+  ui.Image _picture(MapPainter painter, Rect rect, double ppu) {
+    final recorder = ui.PictureRecorder();
+    final canvas = Canvas(recorder)
+      ..scale(ppu)
+      ..translate(-rect.left, -rect.top);
+    painter.paint(canvas, widget.size);
+    final picture = recorder.endRecording();
+    final image = picture.toImageSync(
+      max(1, (rect.width * ppu).ceil()),
+      max(1, (rect.height * ppu).ceil()),
+    );
+    picture.dispose();
+    return image;
+  }
+
+  /// Above this many changed territories a full redraw is simpler.
+  static const int _maxPatches = 24;
+
+  /// When only a few territories changed color (a claim, an attack), redraws
+  /// just their surroundings on top of the existing pictures. False if a
+  /// full redraw is needed.
+  bool _patch(MapPainter old) {
+    final now = widget.painter;
+    final world = _world;
+    if (world == null ||
+        old.provinces.length != now.provinces.length ||
+        old.fillColor != now.fillColor ||
+        old.strokeColor != now.strokeColor ||
+        old.strokeWidth != now.strokeWidth ||
+        old.wrapWidth != now.wrapWidth) {
+      return false;
+    }
+    final dirty = <Rect>[];
+    for (final p in now.provinces) {
+      if (old.ownerFillColors[p.id] == now.ownerFillColors[p.id] &&
+          old.hiddenIds.contains(p.id) == now.hiddenIds.contains(p.id)) {
+        continue;
+      }
+      // Room for the outline and the glow.
+      final area = p.bounds.inflate(8);
+      dirty.add(area);
+      if (now.wrapWidth > 0) dirty.add(area.shift(Offset(now.wrapWidth, 0)));
+      if (dirty.length > _maxPatches * 2) return false;
+    }
+    if (dirty.isEmpty) return true;
+
+    _world = _patched(world, _worldRect, _worldPpu, dirty);
+    world.dispose();
+    final sharp = _sharp;
+    if (sharp != null) {
+      _sharp = _patched(sharp, _sharpRect, _sharpPpu, dirty);
+      sharp.dispose();
+    }
+    _repaint.value++;
+    return true;
+  }
+
+  /// A copy of [image] (showing [rect]) with the [dirty] areas redrawn.
+  ui.Image _patched(ui.Image image, Rect rect, double ppu, List<Rect> dirty) {
+    final recorder = ui.PictureRecorder();
+    final canvas = Canvas(recorder)
+      ..scale(ppu)
+      ..translate(-rect.left, -rect.top);
+
+    canvas.save();
+    for (final area in dirty) {
+      canvas.clipRect(area, clipOp: ui.ClipOp.difference, doAntiAlias: false);
+    }
+    _MapImagePainter._draw(canvas, image, rect.topLeft, ppu);
+    canvas.restore();
+
+    for (var i = 0; i < dirty.length; i++) {
+      if (!dirty[i].overlaps(rect)) continue;
+      canvas.save();
+      canvas.clipRect(dirty[i], doAntiAlias: false);
+      // Never paint the same spot twice (the colors are see-through).
+      for (var j = 0; j < i; j++) {
+        canvas.clipRect(dirty[j],
+            clipOp: ui.ClipOp.difference, doAntiAlias: false);
+      }
+      widget.painter.culledTo(dirty[i].inflate(8)).paint(canvas, widget.size);
+      canvas.restore();
+    }
+
+    final picture = recorder.endRecording();
+    final result = picture.toImageSync(image.width, image.height);
+    picture.dispose();
+    return result;
+  }
+
+  /// The territories or their colors changed: redraw both pictures.
+  void _redraw() {
+    _world?.dispose();
+    _world = null;
+    _sharp?.dispose();
+    _sharp = null;
+    final wrap = widget.painter.wrapWidth;
+    final width = wrap > 0 ? wrap : widget.size.width;
+    if (width <= 0 || widget.size.height <= 0) return;
+    _worldRect = Rect.fromLTWH(0, 0, width, widget.size.height);
+    _worldPpu = _maxSide / _worldRect.longestSide;
+    _world = _picture(widget.painter, _worldRect, _worldPpu);
+    _renderSharp();
+  }
+
+  void _renderSharp() {
+    final m = widget.transform.value;
+    final s = m.getMaxScaleOnAxis();
+    final ppu = s * _dpr;
+    // The world picture is already sharp enough this far out.
+    if (s > 0 && ppu > _worldPpu * 1.15 && !widget.viewport.isEmpty) {
+      final view = Rect.fromLTWH(
+        -m.storage[12] / s,
+        -m.storage[13] / s,
+        widget.viewport.width / s,
+        widget.viewport.height / s,
+      );
+      final scene = Offset.zero & widget.size;
+      final needed = view.intersect(scene);
+      final covered = _sharp != null &&
+          (_sharpPpu / ppu - 1).abs() < 0.02 &&
+          _sharpRect.expandToInclude(needed) == _sharpRect;
+      if (!covered) {
+        final rect = Rect.fromLTRB(
+          view.left - view.width * _margin,
+          view.top - view.height * _margin,
+          view.right + view.width * _margin,
+          view.bottom + view.height * _margin,
+        ).intersect(scene);
+        if (!rect.isEmpty) {
+          _sharp?.dispose();
+          _sharp = _picture(widget.painter.culledTo(rect.inflate(10)), rect, ppu);
+          _sharpRect = rect;
+          _sharpPpu = ppu;
+        }
+      }
+    }
+    _repaint.value++;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return RepaintBoundary(
+      child: CustomPaint(
+        size: widget.size,
+        painter: _MapImagePainter(this),
+      ),
+    );
+  }
+}
+
+class _MapImagePainter extends CustomPainter {
+  final _CachedMapLayerState state;
+
+  _MapImagePainter(this.state) : super(repaint: state._repaint);
+
+  static void _draw(Canvas canvas, ui.Image image, Offset at, double ppu) {
+    final size = Size(image.width.toDouble(), image.height.toDouble());
+    canvas.drawImageRect(
+      image,
+      Offset.zero & size,
+      at & size / ppu,
+      Paint()..filterQuality = FilterQuality.low,
+    );
+  }
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final world = state._world;
+    if (world == null) return;
+    final sharp = state._sharp;
+    final wrap = state.widget.painter.wrapWidth;
+
+    canvas.save();
+    // No blurry fringe under the sharp picture.
+    if (sharp != null) {
+      canvas.clipRect(state._sharpRect, clipOp: ui.ClipOp.difference);
+    }
+    for (var i = 0; i < (wrap > 0 ? 2 : 1); i++) {
+      _draw(canvas, world, Offset(i * wrap, 0), state._worldPpu);
+    }
+    canvas.restore();
+
+    if (sharp != null) {
+      _draw(canvas, sharp, state._sharpRect.topLeft, state._sharpPpu);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _MapImagePainter old) => true;
 }
 
 /// The selection layer: outlines one province on top of the base layer.
@@ -544,6 +845,9 @@ class BadgePainter extends CustomPainter {
   final List<MapBadge> badges;
   final TransformationController transform;
 
+  /// Screen size, to skip badges that are out of view.
+  final Size viewport;
+
   /// Zoom level (the viewer's scale) at which power numbers are fully
   /// visible. They start to fade in a little before that, see
   /// [_powerFadeStart].
@@ -556,6 +860,7 @@ class BadgePainter extends CustomPainter {
   BadgePainter({
     required this.badges,
     required this.transform,
+    required this.viewport,
     required this.powerMinScale,
     required this.iconSize,
     required this.powerSize,
@@ -595,14 +900,18 @@ class BadgePainter extends CustomPainter {
         .withAlpha(_inkAlpha);
   }
 
-  TextPainter _iconPainter(IconData icon, double size, Color color) {
-    final key = '${icon.codePoint}|${size.toStringAsFixed(2)}|${color.hashCode}';
+  /// Text is laid out once at this size and scaled when painted, so zooming
+  /// never has to lay it out again.
+  static const double _layoutSize = 48;
+
+  TextPainter _iconPainter(IconData icon, Color color) {
+    final key = '${icon.codePoint}|${color.hashCode}';
     return _iconCache.putIfAbsent(key, () {
       return TextPainter(
         text: TextSpan(
           text: String.fromCharCode(icon.codePoint),
           style: TextStyle(
-            fontSize: size,
+            fontSize: _layoutSize,
             fontFamily: icon.fontFamily,
             package: icon.fontPackage,
             color: color,
@@ -616,15 +925,15 @@ class BadgePainter extends CustomPainter {
   TextPainter _powerPainter(
     int power,
     int? navy,
-    double size,
     Color color, {
     bool skull = false,
   }) {
     final key =
-        '$power|$navy|$skull|${size.toStringAsFixed(2)}|${color.hashCode}';
+        '$power|$navy|$skull|${color.hashCode}';
     return _powerCache.putIfAbsent(key, () {
       final style = ConqueraText.label.copyWith(
-        fontSize: size,
+        fontSize: _layoutSize,
+        letterSpacing: 0,
         fontWeight: FontWeight.w600,
         color: color,
       );
@@ -660,7 +969,7 @@ class BadgePainter extends CustomPainter {
     for (var i = 0; i < copies; i++) {
       canvas.save();
       canvas.translate(i * wrapWidth, 0);
-      _paintOnce(canvas, size);
+      _paintOnce(canvas, i * wrapWidth);
       canvas.restore();
     }
   }
@@ -675,13 +984,21 @@ class BadgePainter extends CustomPainter {
     return (eased * _powerFadeSteps).round() / _powerFadeSteps;
   }
 
-  void _paintOnce(Canvas canvas, Size size) {
-    final scale = transform.value.getMaxScaleOnAxis();
+  void _paintOnce(Canvas canvas, double shift) {
+    final m = transform.value;
+    final scale = m.getMaxScaleOnAxis();
     if (scale <= 0) return;
+    final view = Rect.fromLTWH(
+      -m.storage[12] / scale - shift,
+      -m.storage[13] / scale,
+      viewport.width / scale,
+      viewport.height / scale,
+    ).inflate(max(iconSize, powerSize) * 3);
     final powerOpacity = _powerOpacity(scale);
     final showPower = powerOpacity > 0;
 
     for (final badge in badges) {
+      if (!view.contains(badge.anchor)) continue;
       final color =
           badge.light ? Colors.white.withAlpha(255) : _tint(badge.color);
 
@@ -707,11 +1024,14 @@ class BadgePainter extends CustomPainter {
       }
 
       if (icon != null) {
-        final painter = _iconPainter(icon, iconMapSize, color);
+        final painter = _iconPainter(icon, color);
+        canvas.save();
+        canvas.scale(iconMapSize / _layoutSize);
         painter.paint(
           canvas,
           Offset(-painter.width / 2, -painter.height / 2),
         );
+        canvas.restore();
       }
 
       if (showNumber) {
@@ -719,13 +1039,17 @@ class BadgePainter extends CustomPainter {
         final painter = _powerPainter(
           badge.power,
           badge.navy,
-          powerMapSize,
           numberColor,
           skull: badge.skull,
         );
         // Under the icon, or centred when there's no icon to sit under.
-        final top = iconFits ? iconMapSize / 2 : -painter.height / 2;
-        painter.paint(canvas, Offset(-painter.width / 2, top));
+        final k = powerMapSize / _layoutSize;
+        final top = iconFits ? iconMapSize / 2 : -painter.height * k / 2;
+        canvas.save();
+        canvas.translate(0, top);
+        canvas.scale(k);
+        painter.paint(canvas, Offset(-painter.width / 2, 0));
+        canvas.restore();
       }
 
       if (faded) canvas.restore();
@@ -736,6 +1060,7 @@ class BadgePainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant BadgePainter oldDelegate) {
     return !listEquals(oldDelegate.badges, badges) ||
+        oldDelegate.viewport != viewport ||
         oldDelegate.powerMinScale != powerMinScale ||
         oldDelegate.iconSize != iconSize ||
         oldDelegate.powerSize != powerSize ||

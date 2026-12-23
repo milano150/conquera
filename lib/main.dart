@@ -2,6 +2,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -18,6 +19,9 @@ import 'theme/conquera_theme.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+
+  // Lines touch events up with screen frames, so dragging doesn't stutter.
+  GestureBinding.instance.resamplingEnabled = true;
 
   // Hide the Android navigation buttons (back / home / recents) and the
   // status bar. Swiping in from the screen edge shows them for a moment.
