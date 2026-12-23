@@ -39,6 +39,7 @@ class MapPainter extends CustomPainter {
     this.strokeWidth = 0.5,
     this.wrapWidth = 0,
     this.cull,
+    this.glow = true,
   })  : _fillColor = fillColor,
         _strokeColor = strokeColor;
 
@@ -48,6 +49,9 @@ class MapPainter extends CustomPainter {
 
   /// Only provinces touching this part of the scene are drawn. Null = all.
   final Rect? cull;
+
+  /// False keeps the fills flat even in neon mode (the rate map).
+  final bool glow;
 
   double _copyShift = 0;
 
@@ -61,6 +65,7 @@ class MapPainter extends CustomPainter {
         strokeWidth: strokeWidth,
         wrapWidth: wrapWidth,
         cull: area,
+        glow: glow,
       );
 
   @override
@@ -96,7 +101,7 @@ class MapPainter extends CustomPainter {
       canvas.drawPath(province.path, fillPaint);
 
       final ownerColor = ownerFillColors[province.id];
-      if (ownerColor != null && ConqueraColors.neon) {
+      if (ownerColor != null && glow && ConqueraColors.neon) {
         // Neon look: soft glow, translucent vivid fill, bright edge.
         final neon = _neon(ownerColor);
         canvas.drawPath(
@@ -159,6 +164,7 @@ class MapPainter extends CustomPainter {
         oldDelegate.fillColor != fillColor ||
         oldDelegate.strokeColor != strokeColor ||
         oldDelegate.strokeWidth != strokeWidth ||
+        oldDelegate.glow != glow ||
         oldDelegate.wrapWidth != wrapWidth;
   }
 }

@@ -9,12 +9,14 @@ import '../models/province_state.dart';
 import '../services/firestore_service.dart';
 import '../config/saved_world.dart';
 import '../screens/loading_screen.dart';
+import '../screens/rate_map_screen.dart';
 import '../screens/settings_screen.dart';
 import '../theme/conquera_theme.dart';
 import 'fade_route.dart';
 import 'feed_panels.dart';
 import 'leaderboard_panel.dart';
 import 'light_screens_observer.dart';
+import 'slide_route.dart';
 
 /// Slide-in menu that covers the left of the screen while the rest of the
 /// screen (the world) blurs behind it. Put it on top of everything in a
@@ -291,23 +293,35 @@ class _PanelState extends State<_Panel> {
           ),
         ),
         Divider(height: 1, color: ConqueraColors.divider),
-        _Item(
-          label: 'Leaderboard',
-          onTap: () => setState(() => _view = _View.leaderboard),
-        ),
-        _Item(
-          label: 'History',
-          onTap: () => setState(() => _view = _View.history),
-        ),
-        _Item(label: 'News', onTap: () => setState(() => _view = _View.log)),
-        _Item(label: 'How to play', onTap: widget.onOpenHowToPlay),
-        _Item(
-          label: 'Settings',
-          onTap: () => Navigator.of(context).push(
-            MaterialPageRoute<void>(builder: (_) => const SettingsScreen()),
+        Expanded(
+          child: ListView(
+            padding: EdgeInsets.zero,
+            children: [
+              _Item(
+                label: 'Leaderboard',
+                onTap: () => setState(() => _view = _View.leaderboard),
+              ),
+              _Item(
+                label: 'History',
+                onTap: () => setState(() => _view = _View.history),
+              ),
+              _Item(
+                label: 'Rate map',
+                onTap: () => Navigator.of(context).push(
+                  SlideRoute<void>(builder: (_) => const RateMapScreen()),
+                ),
+              ),
+              _Item(label: 'News', onTap: () => setState(() => _view = _View.log)),
+              _Item(label: 'How to play', onTap: widget.onOpenHowToPlay),
+              _Item(
+                label: 'Settings',
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(builder: (_) => const SettingsScreen()),
+                ),
+              ),
+            ],
           ),
         ),
-        const Spacer(),
         Padding(
           padding: const EdgeInsets.all(ConqueraSpace.md),
           child: OutlinedButton(
