@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import '../config/game_rules.dart';
 import '../models/province.dart';
 import '../theme/conquera_theme.dart';
+import '../services/sonar_beam.dart';
 
 /// The base layer: every province, drawn once.
 ///
@@ -1095,6 +1096,9 @@ class RadarPainter extends CustomPainter {
   final double progress;
   final double wrapWidth;
 
+  /// Set for a sonar: only the water its beams reach is swept into view.
+  final List<SonarBeam>? beams;
+
   static const int _dimAlpha = 140;
 
   RadarPainter({
@@ -1102,6 +1106,7 @@ class RadarPainter extends CustomPainter {
     required this.progress,
     this.edgeColor,
     this.wrapWidth = 0,
+    this.beams,
   });
 
   @override
@@ -1140,6 +1145,12 @@ class RadarPainter extends CustomPainter {
       return;
     }
 
+    final lit = beams;
+    if (lit != null) {
+      _paintSonar(canvas, size, offsets, lit);
+      return;
+    }
+
     // Radar: dim everything outside the circles.
     final grow = 1 + (1 - progress) * 0.6;
     // Dim well past the scene too, so the sea strip below / beside the map
@@ -1163,12 +1174,47 @@ class RadarPainter extends CustomPainter {
     canvas.restore();
   }
 
+  void _paintSonar(
+      Canvas canvas, Size size, List<double> offsets, List<SonarBeam> lit) {
+    final area = (Offset.zero & size).inflate(size.longestSide * 4);
+    canvas.saveLayer(area, Paint());
+    canvas.drawRect(
+      area,
+      Paint()
+        ..color = Colors.black
+            .withAlpha((_dimAlpha * min(1.0, progress * 4)).round()),
+    );
+    // The light turns once around each sonar, starting at the top.
+    final hole = Paint()
+      ..blendMode = BlendMode.dstOut
+      ..isAntiAlias = true
+      ..color = Colors.black;
+    for (final beam in lit) {
+      for (final dx in offsets) {
+        final shift = Offset(dx, 0);
+        canvas.save();
+        if (progress < 1) {
+          final hub = beam.hub + shift;
+          canvas.clipPath(Path()
+            ..moveTo(hub.dx, hub.dy)
+            ..arcTo(Rect.fromCircle(center: hub, radius: beam.extent * 1.1),
+                -pi / 2, 2 * pi * progress, false)
+            ..close());
+        }
+        canvas.drawPath(beam.area.shift(shift), hole);
+        canvas.restore();
+      }
+    }
+    canvas.restore();
+  }
+
   @override
   bool shouldRepaint(covariant RadarPainter old) =>
       !listEquals(old.circles, circles) ||
       old.edgeColor != edgeColor ||
       old.progress != progress ||
-      old.wrapWidth != wrapWidth;
+      old.wrapWidth != wrapWidth ||
+      !listEquals(old.beams, beams);
 }
 
 /// A bombed territory: [path] flashes red and shakes, then settles.

@@ -83,6 +83,10 @@ class BuildingDef {
   /// a fraction of the map width; 0 = none.
   final double revealRadius;
 
+  /// The owner sees every fleet, with its power, inside this radius (a
+  /// sonar). A fraction of the map width; 0 = none.
+  final double sonarRadius;
+
   /// How far this building can fire missiles, as a fraction of the map
   /// width (a missile silo); 0 = it can't.
   final double missileRadius;
@@ -132,6 +136,7 @@ class BuildingDef {
     this.revealsNeighbors = false,
     this.blocksAttacks = false,
     this.revealRadius = 0,
+    this.sonarRadius = 0,
     this.missileRadius = 0,
     this.navalRadius = 0,
     this.suppliedBy = const {},
@@ -608,6 +613,19 @@ class GameRules {
         'territories. Select it on the map to see the range.',
   );
 
+  /// Listens for ships: shows every fleet and its power in a large radius.
+  static const BuildingDef sonar = BuildingDef(
+    id: 'sonar',
+    name: 'Sonar',
+    icon: Icons.sensors,
+    cost: 200,
+    site: BuildSite.coastal,
+    sonarRadius: 0.07,
+    effect: 'Detects fleets at sea',
+    details: 'Shows every fleet inside its large range, with its navy power. '
+        'It reveals nothing on land. Select it on the map to sweep the range.',
+  );
+
   /// Keeps half of the owner's gold in this territory (see [lootFor]).
   static const BuildingDef treasury = BuildingDef(
     id: 'treasury',
@@ -892,6 +910,7 @@ class GameRules {
     watchtower,
     radar,
     highAltitudeRadar,
+    sonar,
     barracks,
     missileSilo,
     navalBase,
@@ -975,6 +994,10 @@ class GameRules {
   /// Reveal radius of a building as a fraction of the map width (0 = none).
   static double revealRadiusOf(String buildingType) =>
       buildingById(buildingType)?.revealRadius ?? 0;
+
+  /// Sonar range of a building as a fraction of the map width (0 = none).
+  static double sonarRadiusOf(String buildingType) =>
+      buildingById(buildingType)?.sonarRadius ?? 0;
 
   /// Missile range of a building as a fraction of the map width (0 = none).
   static double missileRadiusOf(String buildingType) =>

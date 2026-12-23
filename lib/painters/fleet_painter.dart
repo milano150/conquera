@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import '../config/game_rules.dart';
 import '../models/province_state.dart';
 import '../services/server_clock.dart';
+import '../services/sonar_beam.dart';
 import '../theme/conquera_theme.dart';
 
 /// One fleet's trip along [route] (points at sea, base end first). The dashed
@@ -22,6 +23,16 @@ class FleetVoyage {
   /// Navy aboard; null when hidden from this player.
   final int? navy;
 
+  /// Radar circles (centre, radius in map units) that must cover the ship for
+  /// it to be drawn. Null = always drawn.
+  final List<(Offset, double)>? radars;
+
+  /// This player's sonar beams: a ship lit by one is drawn with its power.
+  final List<SonarBeam> sonars;
+
+  /// True for this player's own fleet, whose power always shows.
+  final bool mine;
+
   const FleetVoyage({
     required this.fleet,
     required this.route,
@@ -30,7 +41,33 @@ class FleetVoyage {
     required this.color,
     required this.showRoute,
     this.navy,
+    this.radars,
+    this.sonars = const [],
+    this.mine = false,
   });
+
+  /// True if a ship at [position] is drawn on a map [wrapWidth] wide.
+  bool visibleAt(Offset position, double wrapWidth) {
+    final circles = radars;
+    return circles == null || _inside(circles, position, wrapWidth);
+  }
+
+  bool heardAt(Offset position, double wrapWidth) =>
+      sonars.any((beam) => beam.contains(position, wrapWidth));
+
+  static bool _inside(
+      List<(Offset, double)> circles, Offset position, double wrapWidth) {
+    for (final (center, radius) in circles) {
+      var dx = (position.dx - center.dx).abs();
+      if (wrapWidth > 0) {
+        dx %= wrapWidth;
+        dx = min(dx, wrapWidth - dx);
+      }
+      final dy = position.dy - center.dy;
+      if (dx * dx + dy * dy <= radius * radius) return true;
+    }
+    return false;
+  }
 
   /// Where the ship is [share] (0..1) of the way along the route, and the
   /// outbound heading there.
@@ -62,14 +99,17 @@ class FleetVoyage {
       other.to == to &&
       other.color == color &&
       other.showRoute == showRoute &&
-      other.navy == navy;
+      other.navy == navy &&
+      listEquals(other.radars, radars) &&
+      listEquals(other.sonars, sonars) &&
+      other.mine == mine;
 
   @override
   int get hashCode => Object.hash(fleet.departAt, fleet.arriveAt,
       fleet.returnAt, Object.hashAll(route), from, to, color, showRoute, navy);
 }
 
-/// A warship seen from above, [length] long, its bow pointing along [angle].
+/// A fleet's arrowhead, [length] long, pointing along [angle].
 void drawShip(
   Canvas canvas,
   Offset center,
@@ -78,38 +118,17 @@ void drawShip(
   Color color,
 ) {
   final u = length;
-  final hull = Path()
+  final arrow = Path()
     ..moveTo(0.5 * u, 0)
-    ..quadraticBezierTo(0.28 * u, -0.2 * u, 0.05 * u, -0.2 * u)
-    ..lineTo(-0.42 * u, -0.17 * u)
-    ..quadraticBezierTo(-0.5 * u, 0, -0.42 * u, 0.17 * u)
-    ..lineTo(0.05 * u, 0.2 * u)
-    ..quadraticBezierTo(0.28 * u, 0.2 * u, 0.5 * u, 0)
+    ..lineTo(-0.4 * u, -0.38 * u)
+    ..lineTo(-0.18 * u, 0)
+    ..lineTo(-0.4 * u, 0.38 * u)
     ..close();
-  final outline = Paint()
-    ..style = PaintingStyle.stroke
-    ..strokeWidth = u * 0.05
-    ..strokeJoin = StrokeJoin.round
-    ..color = ConqueraColors.ink;
-  final deck = Paint()..color = Colors.white;
 
   canvas.save();
   canvas.translate(center.dx, center.dy);
   canvas.rotate(angle);
-  canvas.drawPath(hull, Paint()..color = color);
-  canvas.drawPath(hull, outline);
-  // Bridge and two gun turrets.
-  final bridge = RRect.fromRectAndRadius(
-    Rect.fromLTRB(-0.2 * u, -0.09 * u, 0.04 * u, 0.09 * u),
-    Radius.circular(0.03 * u),
-  );
-  canvas.drawRRect(bridge, deck);
-  canvas.drawRRect(bridge, outline);
-  for (final x in [0.2, -0.33]) {
-    canvas.drawCircle(Offset(x * u, 0), 0.06 * u, deck);
-    canvas.drawCircle(Offset(x * u, 0), 0.06 * u, outline);
-  }
-  canvas.drawLine(Offset(0.2 * u, 0), Offset(0.33 * u, 0), outline);
+  canvas.drawPath(arrow, Paint()..color = color);
   canvas.restore();
 }
 
@@ -216,12 +235,16 @@ class FleetPainter extends CustomPainter {
   final double size;
   final double wrapWidth;
 
+  /// Drives the dashes along a shown route.
+  final Animation<double> flow;
+
   FleetPainter({
     required this.voyages,
     required this.size,
+    required this.flow,
     this.wrapWidth = 0,
-    Listenable? repaint,
-  }) : super(repaint: repaint);
+    required Listenable repaint,
+  }) : super(repaint: Listenable.merge([repaint, flow]));
 
   /// The navy figure above a ship, blue with a white edge.
   void _drawNavy(Canvas canvas, Offset ship, int navy) {
@@ -259,14 +282,24 @@ class FleetPainter extends CustomPainter {
       // Routes first, so no line runs over a ship.
       for (final v in voyages) {
         if (v.showRoute) {
-          _dashedLine(canvas, [v.from, ...v.route, v.to], size);
+          final line = [v.from, ...v.route, v.to];
+          // The dashes run the way the fleet is heading.
+          _dashedLine(
+            canvas,
+            v.fleet.returnAt != null ? line.reversed.toList() : line,
+            size,
+            Colors.white,
+            flow.value,
+          );
         }
       }
       for (final v in voyages) {
         final (position, heading) = v.at(v.fleet.progress(now));
+        final heard = v.heardAt(position, wrapWidth);
+        if (!heard && !v.visibleAt(position, wrapWidth)) continue;
         final angle = heading + (v.fleet.returnAt != null ? pi : 0);
-        drawShip(canvas, position, angle, size * 1.4, v.color);
-        if (v.navy != null) _drawNavy(canvas, position, v.navy!);
+        drawShip(canvas, position, angle, size, v.color);
+        if (v.navy != null && (v.mine || heard)) _drawNavy(canvas, position, v.navy!);
       }
       canvas.restore();
     }
@@ -301,7 +334,7 @@ class VoyageTrackPainter extends CustomPainter {
     _dottedLine(canvas, from, to, 9, dot);
     canvas.drawCircle(from, 4, dot);
     canvas.drawCircle(to, 4, dot);
-    drawShip(canvas, Offset.lerp(from, to, progress)!, returning ? pi : 0, 30,
+    drawShip(canvas, Offset.lerp(from, to, progress)!, returning ? pi : 0, 22,
         color);
   }
 

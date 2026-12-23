@@ -13,6 +13,7 @@ import '../config/saved_world.dart';
 import '../config/game_rules.dart';
 import '../config/territory_types.dart';
 import '../services/server_clock.dart';
+import '../services/sonar_beam.dart';
 import '../models/attack_result.dart';
 import '../models/battle_event.dart';
 import '../models/log_entry.dart';
@@ -345,6 +346,32 @@ class _MapScreenState extends State<MapScreen>
   List<(Offset, double)> _radarCircles = const [];
   bool _radarOn = false;
   Color? _radarEdge;
+  bool _radarSonar = false;
+  bool _outSonar = false;
+
+  /// Sonar beams already worked out (the land never moves).
+  final Map<(Offset, double), SonarBeam> _beams = {};
+
+  List<SonarBeam> _beamsFor(List<(Offset, double)> circles) => [
+        for (final c in circles)
+          _beams[c] ??= SonarBeam.cast(
+            _controller.provinces.firstWhere((p) => p.anchor == c.$1).path,
+            c.$1,
+            c.$2,
+            _isLand,
+          ),
+      ];
+
+  bool _isLand(Offset point) {
+    final width = _controller.mapSize.width;
+    final p = width > 0 ? Offset(point.dx % width, point.dy) : point;
+    final shapes = _shapes ??= [
+      for (final s in _controller.provinces) (s.path.getBounds(), s.path),
+    ];
+    return shapes.any((s) => s.$1.contains(p) && s.$2.contains(p));
+  }
+
+  List<(Rect, Path)>? _shapes;
 
   /// Switching overlay kind (radar / silo / naval base) crossfades: the old
   /// overlay shrinks out on this controller while the new one grows in on
@@ -365,6 +392,11 @@ class _MapScreenState extends State<MapScreen>
 
   /// Runs only while a ship is moving; repaints the fleet layer alone.
   late final AnimationController _portFlow = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 800),
+  );
+  /// Moves the dashes along a fleet's route.
+  late final AnimationController _routeFlow = AnimationController(
     vsync: this,
     duration: const Duration(milliseconds: 800),
   );
@@ -558,6 +590,7 @@ class _MapScreenState extends State<MapScreen>
     _fleetTimer?.cancel();
     _fleetAnim.dispose();
     _portFlow.dispose();
+    _routeFlow.dispose();
     _provincesSub?.cancel();
     _playersSub?.cancel();
     _eventsSub?.cancel();
@@ -1133,6 +1166,19 @@ class _MapScreenState extends State<MapScreen>
     return out;
   }
 
+  List<(Offset, double)> _mySonars() {
+    final width = _controller.mapSize.width;
+    final out = <(Offset, double)>[];
+    _provinceStates.value.forEach((id, s) {
+      if (s.ownerId != _uid) return;
+      final fraction = GameRules.sonarRadiusOf(s.buildingType);
+      if (fraction <= 0) return;
+      final province = _controller.provinceById(id);
+      if (province != null) out.add((province.anchor, fraction * width));
+    });
+    return out;
+  }
+
   /// Like [_canSee], but mines are invisible to radars and watchtowers: only
   /// their owner sees the building.
   bool _canSeeBuilding(String id, [List<(Offset, double)>? radars]) {
@@ -1180,6 +1226,7 @@ class _MapScreenState extends State<MapScreen>
     final mine = selected != null && state != null && state.ownerId == _uid;
     List<(Offset, double)>? circles;
     Color? edge;
+    var sonar = false;
 
     final aimId = _missileSiloId;
     final aimProvince = aimId == null ? null : _controller.provinceById(aimId);
@@ -1189,6 +1236,9 @@ class _MapScreenState extends State<MapScreen>
       edge = ConqueraColors.danger;
     } else if (_navalBaseId != null) {
       // The navy's range stays invisible: reachable countries are outlined.
+    } else if (mine && GameRules.sonarRadiusOf(state!.buildingType) > 0) {
+      circles = _mySonars();
+      sonar = true;
     } else if (mine && GameRules.revealRadiusOf(state!.buildingType) > 0) {
       circles = _myRadars();
     } else if (mine && GameRules.missileRadiusOf(state!.buildingType) > 0) {
@@ -1207,6 +1257,7 @@ class _MapScreenState extends State<MapScreen>
     // shrinks while the new one grows. Done after the frame so no controller
     // is touched during build.
     final changed = edge != _radarEdge ||
+        sonar != _radarSonar ||
         (edge != null && !listEquals(circles, _radarCircles));
     if (on && _radarOn && changed) {
       final nextCircles = circles;
@@ -1214,15 +1265,19 @@ class _MapScreenState extends State<MapScreen>
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted || !_radarOn) return;
         if (nextEdge == _radarEdge &&
+            sonar == _radarSonar &&
             listEquals(nextCircles, _radarCircles)) {
           return;
         }
         _outCircles = _radarCircles;
         _outEdge = _radarEdge;
+        _outSonar = _radarSonar;
         _radarOutCtl.value = _radarCtl.value;
         _radarOutCtl.reverse();
         _radarCircles = nextCircles;
         _radarEdge = nextEdge;
+        _radarSonar = sonar;
+        _radarCtl.duration = Duration(milliseconds: sonar ? 2200 : 650);
         _radarCtl.value = 0;
         _radarCtl.forward();
       });
@@ -1232,6 +1287,8 @@ class _MapScreenState extends State<MapScreen>
     if (circles != null) {
       _radarCircles = circles;
       _radarEdge = edge;
+      _radarSonar = sonar;
+      _radarCtl.duration = Duration(milliseconds: sonar ? 2200 : 650);
     }
     if (on == _radarOn) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -2656,11 +2713,30 @@ class _MapScreenState extends State<MapScreen>
     ];
   }
 
+  FleetPainter _fleetPainter(double size, double wrapWidth) {
+    final voyages = _fleetVoyages(size);
+    // Only tick while there is a route to move.
+    if (!voyages.any((v) => v.showRoute)) {
+      _routeFlow.stop();
+    } else if (!_routeFlow.isAnimating) {
+      _routeFlow.repeat();
+    }
+    return FleetPainter(
+      voyages: voyages,
+      flow: _routeFlow,
+      repaint: _fleetAnim,
+      size: size,
+      wrapWidth: wrapWidth,
+    );
+  }
+
   List<FleetVoyage> _fleetVoyages(double size) {
     final now = ServerClock.now();
     final width = _controller.mapSize.width;
     final selectedId = _controller.selectedProvince?.id;
     final voyages = <FleetVoyage>[];
+    final radars = _myRadars();
+    final sonars = _beamsFor(_mySonars());
     final perTarget = <String, int>{};
     for (final s in _provinceStates.value.values) {
       final fleet = s.awayFleet(now);
@@ -2668,7 +2744,12 @@ class _MapScreenState extends State<MapScreen>
       final target = _controller.provinceById(fleet.targetId);
       final base = _controller.provinceById(s.id);
       if (target == null || base == null) continue;
-      if (s.ownerId != _uid && !_canSee(target.id)) continue;
+      // Enemy fleets: visible once they arrive if you can see the target
+      // (your own territory always counts). Otherwise only inside your radar.
+      final mine = s.ownerId == _uid;
+      final stationed = fleet.isStationed(now);
+      final seen = mine || (stationed && _canSee(target.id, radars));
+      if (!seen && radars.isEmpty && sonars.isEmpty) continue;
       final found = _routeOf(base, target);
       if (found == null) continue; // still being worked out
       // No sea route (a fleet sent before this rule): sail straight.
@@ -2694,8 +2775,12 @@ class _MapScreenState extends State<MapScreen>
         from: base.anchor,
         to: near(target.anchor, route.last),
         color: _players.value[s.ownerId]?.color ?? ConqueraColors.muted,
-        showRoute: s.id == selectedId && !fleet.isStationed(now),
-        navy: s.ownerId == _uid || _canSee(s.id) ? s.navy.floor() : null,
+        // An enemy's route would give away where it is heading.
+        showRoute: mine && s.id == selectedId && !stationed,
+        navy: s.navy.floor(),
+        radars: seen ? null : radars,
+        sonars: sonars,
+        mine: mine,
       ));
     }
     return voyages;
@@ -3382,7 +3467,12 @@ class _MapScreenState extends State<MapScreen>
                                             painter: RadarPainter(
                                               circles: _outCircles,
                                               edgeColor: _outEdge,
-                                              progress: Curves.easeOutCubic
+                                              beams: _outSonar
+                                                  ? _beamsFor(_outCircles)
+                                                  : null,
+                                              progress: (_outSonar
+                                                      ? Curves.easeInOutSine
+                                                      : Curves.easeOutCubic)
                                                   .transform(
                                                       _radarOutCtl.value),
                                               wrapWidth: mapSize.width,
@@ -3391,7 +3481,12 @@ class _MapScreenState extends State<MapScreen>
                                             foregroundPainter: RadarPainter(
                                               circles: _radarCircles,
                                               edgeColor: _radarEdge,
-                                              progress: Curves.easeOutCubic
+                                              beams: _radarSonar
+                                                  ? _beamsFor(_radarCircles)
+                                                  : null,
+                                              progress: (_radarSonar
+                                                      ? Curves.easeInOutSine
+                                                      : Curves.easeOutCubic)
                                                   .transform(_radarCtl.value),
                                               wrapWidth: mapSize.width,
                                             ),
@@ -3444,14 +3539,9 @@ class _MapScreenState extends State<MapScreen>
                                       child: RepaintBoundary(
                                         child: CustomPaint(
                                           size: sceneSize,
-                                          painter: FleetPainter(
-                                            voyages: _fleetVoyages(
-                                                _iconPxAtMinZoom / baseScale),
-                                            repaint: _fleetAnim,
-                                            size:
-                                                _iconPxAtMinZoom / baseScale,
-                                            wrapWidth: mapSize.width,
-                                          ),
+                                          painter: _fleetPainter(
+                                              _iconPxAtMinZoom / baseScale,
+                                              mapSize.width),
                                         ),
                                       ),
                                     ),

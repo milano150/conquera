@@ -1055,7 +1055,9 @@ enum _Category {
 }
 
 _Category _categoryOf(BuildingDef b) => switch (b.id) {
-      'watchtower' || 'radar' || 'high_altitude_radar' => _Category.surveillance,
+      'watchtower' || 'radar' || 'high_altitude_radar' ||
+      'sonar' =>
+        _Category.surveillance,
       'fortress' ||
       'wall' ||
       'dome' =>
