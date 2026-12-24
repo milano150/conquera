@@ -5,6 +5,8 @@ import 'package:flutter/material.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 
 import '../config/player_colors.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
 import '../config/recent_worlds.dart';
 import '../config/world_maps.dart';
 import '../models/player_state.dart';
@@ -131,6 +133,9 @@ class _JoinScreenState extends State<JoinScreen> {
           .timeout(const Duration(seconds: 20));
       debugPrint('[join] joined, opening loading screen');
       await RecentWorlds.add(widget.gameId);
+      // The map shows a welcome message once for a new player.
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool('welcome_${widget.gameId}_$uid', true);
       if (!mounted) return;
 
       await Navigator.of(context).pushReplacement(

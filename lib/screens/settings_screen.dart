@@ -1,16 +1,86 @@
 import 'package:flutter/material.dart';
 
+import '../config/recent_worlds.dart';
+import '../config/saved_world.dart';
+import '../services/firestore_service.dart';
 import '../state/app_settings.dart';
 import '../theme/conquera_theme.dart';
+import '../widgets/fade_route.dart';
+import '../widgets/light_screens_observer.dart';
+import 'loading_screen.dart';
 
 class SettingsScreen extends StatefulWidget {
-  const SettingsScreen({super.key});
+  /// The world being played. The die button needs both.
+  final String? gameId;
+  final String? uid;
+
+  const SettingsScreen({super.key, this.gameId, this.uid});
 
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
 }
 
 class _SettingsScreenState extends State<SettingsScreen> {
+  bool _dying = false;
+
+  Future<void> _die(String gameId, String uid) async {
+    final sure = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        backgroundColor: ConqueraColors.surface,
+        surfaceTintColor: Colors.transparent,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(8),
+          side: BorderSide(color: ConqueraColors.divider),
+        ),
+        title: Text('Commit die?', style: ConqueraText.title),
+        content: Text(
+          'You lose all your territories, buildings and gold, and leave '
+          "this world. This can't be undone.",
+          style: ConqueraText.value,
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Cancel'),
+          ),
+          OutlinedButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            style: OutlinedButton.styleFrom(
+              side: BorderSide(color: ConqueraColors.danger),
+            ),
+            child: const Text('Commit die'),
+          ),
+        ],
+      ),
+    );
+    if (sure != true || !mounted) return;
+
+    setState(() => _dying = true);
+    final navigator = Navigator.of(context);
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      await FirestoreService()
+          .commitDie(gameId: gameId, uid: uid)
+          .timeout(const Duration(seconds: 15));
+    } catch (e) {
+      debugPrint('Commit die failed: $e');
+      if (mounted) setState(() => _dying = false);
+      messenger.showSnackBar(
+          const SnackBar(content: Text('Could not reach the server.')));
+      return;
+    }
+    await SavedWorld.clear();
+    await RecentWorlds.remove(gameId);
+    navigator.pushAndRemoveUntil(
+      FadeRoute<void>(
+        settings: const RouteSettings(name: kLightRouteName),
+        builder: (_) => const LoadingScreen.toHome(),
+      ),
+      (route) => false,
+    );
+  }
+
   Future<void> _toggle(bool value) async {
     await AppSettings.setDarkOceans(value);
     if (mounted) setState(() {});
@@ -112,6 +182,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ],
               ),
             ),
+            if ((widget.gameId, widget.uid)
+                case (final gameId?, final uid?)) ...[
+              const SizedBox(height: ConqueraSpace.xl),
+              OutlinedButton.icon(
+                onPressed: _dying ? null : () => _die(gameId, uid),
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size.fromHeight(46),
+                  side: BorderSide(color: ConqueraColors.danger),
+                ),
+                icon: const Icon(Icons.dangerous_outlined, size: 18),
+                label: const Text('Commit die'),
+              ),
+            ],
           ],
         ),
       ),

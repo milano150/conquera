@@ -300,17 +300,17 @@ class GameRules {
 
   /// Gold price of claiming a bordering unclaimed province. Claiming does
   /// not start (or wait for) the attack cooldown.
-  static int get claimCost => _n('claimCost', 15).round();
+  static int get claimCost => _n('claimCost', 20).round();
 
   /// Claim price grows with the territories you already own:
   /// claimCost + claimCostPerTerritory per extra territory, up to claimCostMax.
   static int get claimCostPerTerritory =>
-      _n('claimCostPerTerritory', 3).round();
-  static int get claimCostMax => _n('claimCostMax', 120).round();
+      _n('claimCostPerTerritory', 5).round();
+  static int get claimCostMax => _n('claimCostMax', 200).round();
 
   /// Gold per point of power when reinforcing (land / navy).
-  static int get landGoldPerPower => _n('landGoldPerPower', 2).round();
-  static int get navyGoldPerPower => _n('navyGoldPerPower', 4).round();
+  static int get landGoldPerPower => _n('landGoldPerPower', 3).round();
+  static int get navyGoldPerPower => _n('navyGoldPerPower', 6).round();
 
   /// What claiming costs a player who owns [owned] territories.
   static int claimCostFor(int owned) {
@@ -357,13 +357,14 @@ class GameRules {
   /// How long an insurgent must hide in a territory before they can
   /// overthrow its owner.
   static Duration get overthrowDelay =>
-      _cooldown('overthrow', const Duration(hours: 3));
+      _cooldown('overthrow', const Duration(hours: 6));
 
   /// An insurgency still hiding after this long overthrows by itself.
-  static const Duration autoOverthrowDelay = Duration(hours: 12);
+  static Duration get autoOverthrowDelay =>
+      _cooldown('autoOverthrow', const Duration(minutes: 1440));
 
   /// Gold to spread an insurgency into one more territory.
-  static const int insurgencyExpandCost = 50;
+  static int get insurgencyExpandCost => _n('insurgencyExpandCost', 75).round();
 
   /// Most territories an insurgency can hide in. Spreading to one more
   /// overthrows them all.
@@ -390,7 +391,7 @@ class GameRules {
   static const double startingTroops = 10;
 
   /// Attack cooldown used when a world doesn't set its own.
-  static const Duration defaultAttackCooldown = Duration(minutes: 30);
+  static const Duration defaultAttackCooldown = Duration(minutes: 60);
 
   /// How long a player must wait between attacks (win or lose). Set per
   /// world from the admin page (field `attackCooldownMinutes` on the world
@@ -405,7 +406,7 @@ class GameRules {
 
   /// How long a trade offer stays open.
   static Duration get tradeOfferLifetime =>
-      _cooldown('tradeOffer', const Duration(hours: 6));
+      _cooldown('tradeOffer', const Duration(hours: 12));
 
   /// Share of the troops each fighting province loses when an attack
   /// fails (the defence loses the same total amount).
@@ -782,7 +783,8 @@ class GameRules {
   static const double portVarietyStep = 0.05;
   static const double portVarietyMax = 0.3;
 
-  static const Duration portCooldown = Duration(hours: 1);
+  static Duration get portCooldown =>
+      _cooldown('port', const Duration(minutes: 120));
 
   /// Boosts a bordering naval base: +150 navy capacity and +25% naval range
   /// per shipyard, counting at most [maxShipyards] of them. Can only be
@@ -829,10 +831,15 @@ class GameRules {
 
   /// How long a fleet sails [distance] (a fraction of the map width). The
   /// trip home takes the same time.
-  static Duration fleetTravelTime(double distance) => Duration(
-      seconds: (_n('fleetBaseSeconds', 20) +
-              _n('fleetSecondsPerMapWidth', 1200) * distance)
-          .round());
+  static Duration fleetTravelTime(double distance) {
+    final shortest = _cooldown('fleetMin', const Duration(minutes: 5));
+    final longest = _cooldown('fleetMax', const Duration(hours: 4));
+    // The furthest any fleet can reach: a naval base with every shipyard.
+    final reach = navalRadiusWith('naval_base', maxShipyards);
+    final share = reach > 0 ? (distance / reach).clamp(0.0, 1.0) : 1.0;
+    final extra = longest - shortest;
+    return shortest + (extra.isNegative ? Duration.zero : extra * share);
+  }
 
   /// Blue used for everything naval.
   static const Color navyColor = Color(0xFF2E7BEA);
@@ -882,7 +889,7 @@ class GameRules {
   static const double rangeBoost = 0.5;
 
   /// Gold one missile costs next to an arsenal.
-  static const int arsenalMissileCost = 100;
+  static int get arsenalMissileCost => _n('arsenalMissileCost', 175).round();
 
   /// Arsenals among [neighborTypes] (building types of the bordering
   /// territories the silo's owner holds), capped at [maxArsenals].
@@ -902,11 +909,11 @@ class GameRules {
           : missileCost;
 
   /// Gold a missile launch costs.
-  static int get missileCost => _n('missileCost', 150).round();
+  static int get missileCost => _n('missileCost', 250).round();
 
   /// How long a silo must reload between launches.
   static Duration get missileCooldown =>
-      _cooldown('missile', const Duration(minutes: 90));
+      _cooldown('missile', const Duration(minutes: 180));
 
   /// Power a missile hit removes from the target territory.
   static const double missilePowerDamage = 20;
@@ -921,8 +928,8 @@ class GameRules {
     effect: 'Spies on any territory',
     details: 'Press the button to send a spy to any territory in the world. '
         'Once there it shows the owner, power and building live. After you '
-        'disconnect, or the spy is caught, it needs 12 hours before the next '
-        'one.',
+        'disconnect, or the spy is caught, it needs time to reload before '
+        'the next one.',
   );
 
   static const BuildingDef antiEspionage = BuildingDef(
@@ -937,9 +944,10 @@ class GameRules {
         'the map to see the range.',
   );
 
-  // TODO: 3 hours once testing is done.
-  static const Duration spyTravelTime = Duration(seconds: 10);
-  static const Duration spyCooldown = Duration(hours: 12);
+    static Duration get spyTravelTime =>
+      _cooldown('spyTravel', const Duration(minutes: 60));
+  static Duration get spyCooldown =>
+      _cooldown('spyReload', const Duration(minutes: 1440));
   static const Color spyColor = Color(0xFF8B5CF6);
 
   /// Shows every player's share of each resource.
@@ -967,14 +975,15 @@ class GameRules {
     effect: 'Reveals one direction',
     details: 'Shows the buildings and power of territories in a wide beam in '
         'one of 8 directions. Press the button to aim it; after that it needs '
-        '12 hours before it can be turned again. Select it on the map to see '
+        'a wait before it can be turned again. Select it on the map to see '
         'the beam.',
   );
 
   /// Width of a directional radar's beam, in radians (120 degrees).
   static const double sectorSweep = 2 * 3.141592653589793 / 3;
 
-  static const Duration radarTurnCooldown = Duration(hours: 12);
+  static Duration get radarTurnCooldown =>
+      _cooldown('radarTurn', const Duration(minutes: 720));
 
   static double sectorRadiusOf(String buildingType) =>
       buildingById(buildingType)?.sectorRadius ?? 0;
@@ -1072,7 +1081,7 @@ class GameRules {
   /// After destroying a building, a player must wait this long before
   /// building anything again.
   static Duration get buildCooldownAfterDestroy =>
-      _cooldown('buildAfterDestroy', const Duration(minutes: 3));
+      _cooldown('buildAfterDestroy', const Duration(minutes: 15));
 
   /// How much stronger a province is when invaded: 1.5 with a fortress,
   /// 3.0 with a wall, 1.0 otherwise.

@@ -316,7 +316,12 @@ class _PanelState extends State<_Panel> {
               _Item(
                 label: 'Settings',
                 onTap: () => Navigator.of(context).push(
-                  MaterialPageRoute<void>(builder: (_) => const SettingsScreen()),
+                  MaterialPageRoute<void>(
+                    builder: (_) => SettingsScreen(
+                      gameId: widget.worldId,
+                      uid: widget.myUid,
+                    ),
+                  ),
                 ),
               ),
             ],

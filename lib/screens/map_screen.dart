@@ -584,6 +584,7 @@ class _MapScreenState extends State<MapScreen>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _awaitReady();
+    _maybeWelcome();
     _loadLogSeen();
     _notifs.start();
     _players.addListener(_onPlayersChanged);
@@ -642,6 +643,87 @@ class _MapScreenState extends State<MapScreen>
         _recountLog();
       },
       onError: (Object e) => debugPrint('Log badge stream error: $e'),
+    );
+  }
+
+  // --- Welcome message -------------------------------------------------
+
+  /// The new player's territory while the welcome box is showing.
+  String? _welcomeAt;
+
+  String get _welcomeKey => 'welcome_${widget.gameId}_$_uid';
+
+  Future<void> _maybeWelcome() async {
+    final prefs = await SharedPreferences.getInstance();
+    if (!(prefs.getBool(_welcomeKey) ?? false)) return;
+    await _revealed.future;
+    // Let the camera fly in first.
+    await Future<void>.delayed(const Duration(milliseconds: 3500));
+    for (var i = 0; i < 100 && mounted; i++) {
+      for (final entry in _provinceStates.value.entries) {
+        if (entry.value.ownerId == _uid) {
+          setState(() => _welcomeAt = entry.key);
+          return;
+        }
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+  }
+
+  Future<void> _closeWelcome() async {
+    setState(() => _welcomeAt = null);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_welcomeKey);
+  }
+
+  /// A message box pinned above the territory, following the camera.
+  Widget _welcomeBox(Province target) {
+    final mapWidth = _controller.mapSize.width;
+    var x = target.anchor.dx;
+    if (mapWidth > 0) {
+      x -= mapWidth * ((x - _currentFocus().dx) / mapWidth).round();
+    }
+    final point = MatrixUtils.transformPoint(
+        _transform.value, Offset(x, target.anchor.dy));
+    return Stack(
+      children: [
+        Positioned(
+          left: point.dx,
+          top: point.dy - 14,
+          child: FractionalTranslation(
+            translation: const Offset(-0.5, -1),
+            child: Container(
+              width: 250,
+              padding: const EdgeInsets.all(ConqueraSpace.md),
+              decoration: BoxDecoration(
+                color: ConqueraColors.surface,
+                border: Border.all(color: ConqueraColors.divider),
+                boxShadow: const [
+                  BoxShadow(
+                      color: Color(0x33000000),
+                      blurRadius: 8,
+                      offset: Offset(0, 2)),
+                ],
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text('Welcome to Conquera!',
+                      textAlign: TextAlign.center, style: ConqueraText.name),
+                  const SizedBox(height: ConqueraSpace.xs),
+                  Text('Build a production building for your initial gold.',
+                      textAlign: TextAlign.center, style: ConqueraText.value),
+                  const SizedBox(height: ConqueraSpace.sm),
+                  OutlinedButton(
+                    onPressed: _closeWelcome,
+                    child: const Text('Got it'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ],
     );
   }
 
@@ -4262,6 +4344,14 @@ class _MapScreenState extends State<MapScreen>
                         },
                       ),
                     ),
+                    if (_controller.provinceById(_welcomeAt ?? '')
+                        case final home?)
+                      Positioned.fill(
+                        child: ListenableBuilder(
+                          listenable: _transform,
+                          builder: (context, _) => _welcomeBox(home),
+                        ),
+                      ),
                     if (_popup != null)
                       Positioned.fill(
                         child: IgnorePointer(

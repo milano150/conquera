@@ -2685,6 +2685,27 @@ class FirestoreService {
   /// player.
   ///
   /// Throws [GameActionException] if the player still owns a territory.
+  /// Gives up every territory and leaves the world in one atomic write.
+  Future<void> commitDie({
+    required String gameId,
+    required String uid,
+  }) async {
+    final owned = await _provincesRef(gameId)
+        .where('ownerId', isEqualTo: uid)
+        .get(const GetOptions(source: Source.server));
+    final batch = _db.batch();
+    for (final doc in owned.docs) {
+      batch.set(doc.reference, {
+        'ownerId': null,
+        'troops': 0,
+        'troopsUpdatedAt': FieldValue.serverTimestamp(),
+        'building': {'type': 'none', 'level': 0},
+      });
+    }
+    batch.delete(_playerRef(gameId, uid));
+    await batch.commit();
+  }
+
   Future<void> quitWorld({
     required String gameId,
     required String uid,
