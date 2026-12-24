@@ -359,6 +359,16 @@ class GameRules {
   static Duration get overthrowDelay =>
       _cooldown('overthrow', const Duration(hours: 3));
 
+  /// An insurgency still hiding after this long overthrows by itself.
+  static const Duration autoOverthrowDelay = Duration(hours: 12);
+
+  /// Gold to spread an insurgency into one more territory.
+  static const int insurgencyExpandCost = 50;
+
+  /// Most territories an insurgency can hide in. Spreading to one more
+  /// overthrows them all.
+  static const int insurgencyMaxZones = 3;
+
   /// True for a building with no neighbor links, supply chain or navy: it
   /// can change hands or be built in secret without any other territory's
   /// income depending on it.

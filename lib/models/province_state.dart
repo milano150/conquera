@@ -98,6 +98,9 @@ class ProvinceState {
   /// Partners of a market or refinery here.
   final int trades;
 
+  /// An insurgent built this: it earns nothing for anyone else.
+  final bool insurgentBuilt;
+
   /// Gold per second from a port's trade link or a chokepoint's tolls.
   final double tradeIncome;
 
@@ -118,6 +121,7 @@ class ProvinceState {
   final DateTime? turnReadyAt;
 
   const ProvinceState({
+    this.insurgentBuilt = false,
     required this.id,
     required this.ownerId,
     required this.troops,
@@ -161,6 +165,7 @@ class ProvinceState {
     final updated = data['troopsUpdatedAt'];
     final lastUsed = building is Map ? building['lastUsedAt'] : null;
     return ProvinceState(
+      insurgentBuilt: building is Map && building['insurgent'] == true,
       id: doc.id,
       ownerId: data['ownerId'] as String?,
       troops: (data['troops'] as num?)?.toDouble() ?? 0,

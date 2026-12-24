@@ -37,6 +37,13 @@ class PlayerState {
   final String? insurgentIn;
   final DateTime? insurgentSince;
 
+  /// Territories the insurgency spread to after [insurgentIn].
+  final List<String> insurgentExtra;
+
+  /// Every territory the insurgency hides in, the first one first.
+  List<String> get insurgentZones =>
+      [if (insurgentIn != null) insurgentIn!, ...insurgentExtra];
+
   const PlayerState({
     required this.uid,
     required this.displayName,
@@ -51,6 +58,7 @@ class PlayerState {
     this.ownedCount = 0,
     this.insurgentIn,
     this.insurgentSince,
+    this.insurgentExtra = const [],
   });
 
   factory PlayerState.fromDoc(DocumentSnapshot<Map<String, dynamic>> doc) {
@@ -73,6 +81,8 @@ class PlayerState {
       kills: (data['kills'] as num?)?.toInt() ?? 0,
       ownedCount: (data['ownedCount'] as num?)?.toInt() ?? 0,
       insurgentIn: data['insurgentIn'] as String?,
+      insurgentExtra:
+          (data['insurgentExtra'] as List?)?.cast<String>() ?? const [],
       insurgentSince:
           insurgentSince is Timestamp ? insurgentSince.toDate() : null,
     );

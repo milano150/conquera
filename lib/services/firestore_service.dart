@@ -2102,15 +2102,8 @@ class FirestoreService {
     }
     if (tradeFixes > 0) await batch.commit();
 
-    // An insurgent owns nothing but earns from the building in their hideout.
-    final hideout = data['insurgentIn'];
-    if (owned == 0 && hideout is String) {
-      final hideSnap = await _provincesRef(gameId).doc(hideout).get();
-      if (hideSnap.exists && hideSnap.data()?['ownerId'] != null) {
-        income += _buildingIncomeOf(hideSnap.data(), hideout,
-            forInsurgent: true);
-      }
-    }
+    // Insurgent income covers neighbours too: syncInsurgentIncome owns it.
+    if (data['insurgentIn'] is String) return;
 
     final storedCount = (data['ownedCount'] as num?)?.toInt();
     final storedIncome = (data['buildingIncome'] as num?)?.toDouble();
@@ -2292,8 +2285,8 @@ class FirestoreService {
       final provinceSnap = await tx.get(provinceRef);
       final data = provinceSnap.data();
       final owner = data?['ownerId'] as String?;
-      if (!provinceSnap.exists || owner == null || owner == uid) {
-        return 'That territory is no longer held by anyone. Pick another.';
+      if (!provinceSnap.exists || owner == uid) {
+        return "You can't hide there. Pick another territory.";
       }
       final income = _buildingIncomeOf(data, provinceId, forInsurgent: true);
       tx.update(playerRef, {
@@ -2304,6 +2297,7 @@ class FirestoreService {
         'goldRate': GameRules.incomeRate(territories: 0, buildingIncome: income),
         'insurgentIn': provinceId,
         'insurgentSince': FieldValue.serverTimestamp(),
+        'insurgentExtra': FieldValue.delete(),
       });
       return null;
     });
@@ -2365,24 +2359,29 @@ class FirestoreService {
     if (error != null) throw GameActionException(error);
   }
 
-  /// Re-reads the building in the insurgent's hideout and fixes the
-  /// insurgent's income if it changed (destroyed, or the owner lost the
-  /// territory and the building with it). Does nothing for a non-insurgent.
+  /// Recounts an insurgent's income: the buildings in every hideout plus
+  /// those in all bordering territories. The owners lose nothing. Does
+  /// nothing for a non-insurgent.
   Future<void> syncInsurgentIncome({
     required String gameId,
     required String uid,
+    required Set<String> Function(String id) neighborsOf,
   }) async {
     final playerRef = _playerRef(gameId, uid);
     await _db.runTransaction<void>((tx) async {
       final playerSnap = await tx.get(playerRef);
-      final provinceId = playerSnap.data()?['insurgentIn'];
-      if (provinceId is! String) return;
-      final provinceSnap =
-          await tx.get(_provincesRef(gameId).doc(provinceId));
-      final data = provinceSnap.data();
-      final income = provinceSnap.exists && data?['ownerId'] != null
-          ? _buildingIncomeOf(data, provinceId, forInsurgent: true)
-          : 0.0;
+      if (!playerSnap.exists || _ownedCount(playerSnap) > 0) return;
+      final zones = PlayerState.fromDoc(playerSnap).insurgentZones;
+      if (zones.isEmpty) return;
+      final ids = {...zones, for (final z in zones) ...neighborsOf(z)};
+      var income = 0.0;
+      for (final id in ids) {
+        final snap = await tx.get(_provincesRef(gameId).doc(id));
+        if (snap.exists) {
+          income += _buildingIncomeOf(snap.data(), id,
+              forInsurgent: zones.contains(id));
+        }
+      }
       if ((_buildingIncome(playerSnap) - income).abs() < 1e-9) return;
       tx.update(
         playerRef,
@@ -2396,6 +2395,54 @@ class FirestoreService {
     });
   }
 
+  /// Spreads the insurgency into [provinceId], which must border a hideout.
+  /// Returns true if that was one too many: the caller must then
+  /// [overthrow] with force.
+  Future<bool> expandInsurgency({
+    required String gameId,
+    required String uid,
+    required String provinceId,
+    required Set<String> Function(String id) neighborsOf,
+  }) async {
+    final playerRef = _playerRef(gameId, uid);
+    var tooFar = false;
+    final error = await _db.runTransaction<String?>((tx) async {
+      final playerSnap = await tx.get(playerRef);
+      if (!playerSnap.exists) return 'You have not joined this world.';
+      final me = PlayerState.fromDoc(playerSnap);
+      final zones = me.insurgentZones;
+      if (zones.isEmpty) return 'You are not an insurgent.';
+      if (zones.contains(provinceId) ||
+          !zones.any((z) => neighborsOf(z).contains(provinceId))) {
+        return 'Pick a territory bordering your insurgency.';
+      }
+      final snap = await tx.get(_provincesRef(gameId).doc(provinceId));
+      if (!snap.exists) return "You can't spread there.";
+      final now = ServerClock.now();
+      if (me.goldAt(now) < GameRules.insurgencyExpandCost) {
+        return 'Not enough gold.';
+      }
+      tooFar = zones.length >= GameRules.insurgencyMaxZones;
+      final ready = me.overthrowReadyAt;
+      if (tooFar && (ready == null || now.isBefore(ready))) {
+        return 'You can spread to a 4th territory only after 3 hours.';
+      }
+      tx.update(playerRef, {
+        ..._settledIncomeUpdate(
+          playerSnap,
+          owned: 0,
+          buildingIncome: _buildingIncome(playerSnap),
+          now: now,
+          spend: GameRules.insurgencyExpandCost.toDouble(),
+        ),
+        'insurgentExtra': FieldValue.arrayUnion([provinceId]),
+      });
+      return null;
+    });
+    if (error != null) throw GameActionException(error);
+    return tooFar;
+  }
+
   /// The insurgent takes their hideout from its owner. Allowed once
   /// [GameRules.overthrowDelay] has passed. The territory keeps its power;
   /// a plain building stays (now earning for the new owner), a market, rig
@@ -2404,140 +2451,220 @@ class FirestoreService {
   Future<void> overthrow({
     required String gameId,
     required String uid,
-    Iterable<String> neighborIds = const [],
+    required Set<String> Function(String id) neighborsOf,
+    bool force = false,
   }) async {
     final playerRef = _playerRef(gameId, uid);
-    final first = await playerRef.get();
-    final provinceId = first.data()?['insurgentIn'] as String?;
-    if (provinceId == null) {
+    final me = await playerRef.get();
+    if (!me.exists) return;
+    final zones = PlayerState.fromDoc(me).insurgentZones;
+    if (zones.isEmpty) {
       throw const GameActionException('You are not an insurgent.');
     }
-    final provinceRef = _provincesRef(gameId).doc(provinceId);
-    final neighborRefs = [
-      for (final id in neighborIds.toSet())
-        if (id != provinceId) _provincesRef(gameId).doc(id),
-    ];
+    DocumentReference<Map<String, dynamic>> ref(String id) =>
+        _provincesRef(gameId).doc(id);
 
-    final victimId =
-        (await provinceRef.get()).data()?['ownerId'] as String?;
-    final storageIds = await _storageIds(gameId, victimId);
+    // Everything that can be looked up beforehand, all at the same time.
+    final zoneDocs = await Future.wait([for (final z in zones) ref(z).get()]);
+    final victims = {
+      for (final doc in zoneDocs)
+        if (doc.data()?['ownerId'] case final String owner)
+          if (owner != uid) owner,
+    };
+    final storage = await Future.wait(
+        [for (final v in victims) _storageIds(gameId, v)]);
+    final ids = {
+      ...zones,
+      for (final z in zones) ...neighborsOf(z),
+      for (final list in storage) ...list,
+    };
 
+    // One transaction, so every territory changes hands at the same moment.
     final error = await _db.runTransaction<String?>((tx) async {
       final playerSnap = await tx.get(playerRef);
-      if (!playerSnap.exists || playerSnap.data()?['insurgentIn'] != provinceId) {
+      if (!playerSnap.exists || playerSnap.data()?['insurgentIn'] == null) {
         return 'You are not an insurgent here.';
       }
       final since = playerSnap.data()?['insurgentSince'];
       if (since is! Timestamp) return 'Try again in a moment.';
       final now = ServerClock.now();
       final readyAt = since.toDate().add(GameRules.overthrowDelay);
-      if (now.isBefore(readyAt)) {
+      if (!force && now.isBefore(readyAt)) {
         return 'You can overthrow them in '
             '${readyAt.difference(now).inMinutes + 1} minutes.';
       }
 
-      final provinceSnap = await tx.get(provinceRef);
-      final data = provinceSnap.data();
-      final hostId = data?['ownerId'] as String?;
-      if (!provinceSnap.exists) return 'This territory no longer exists.';
-      if (hostId == uid) return 'You already own this territory.';
+      final snaps = <String, DocumentSnapshot<Map<String, dynamic>>>{
+        for (final snap
+            in await Future.wait([for (final id in ids) tx.get(ref(id))]))
+          snap.id: snap,
+      };
+      String? ownerOf(String id) => snaps[id]?.data()?['ownerId'] as String?;
 
-      DocumentReference<Map<String, dynamic>>? hostRef;
-      DocumentSnapshot<Map<String, dynamic>>? hostSnap;
-      if (hostId != null) {
-        hostRef = _playerRef(gameId, hostId);
-        hostSnap = await tx.get(hostRef);
-      }
-      final neighborSnaps = <DocumentSnapshot<Map<String, dynamic>>>[];
-      for (final ref in neighborRefs) {
-        neighborSnaps.add(await tx.get(ref));
+      final taken = [
+        for (final z in zones)
+          if (snaps[z]!.exists && ownerOf(z) != uid) z,
+      ];
+      final hosts = <String, DocumentSnapshot<Map<String, dynamic>>>{};
+      for (final z in taken) {
+        final id = ownerOf(z);
+        if (id == null || hosts.containsKey(id)) continue;
+        final snap = await tx.get(_playerRef(gameId, id));
+        if (snap.exists) hosts[id] = snap;
       }
 
-      final storageSnaps = <DocumentSnapshot<Map<String, dynamic>>>[];
-      for (final id in storageIds) {
-        storageSnaps.add(await tx.get(_provincesRef(gameId).doc(id)));
+      // Plain buildings survive the takeover, linked ones are lost.
+      final kept = {
+        for (final z in taken)
+          if (_buildingTypeOf(snaps[z]!.data()) != 'none' &&
+              GameRules.isPlainBuilding(_buildingTypeOf(snaps[z]!.data())))
+            z,
+      };
+
+      // --- Money the hosts lose ---
+      final gold = {
+        for (final h in hosts.entries)
+          h.key: PlayerState.fromDoc(h.value).goldAt(now),
+      };
+      final owned = {
+        for (final h in hosts.entries) h.key: _ownedCount(h.value),
+      };
+      final incomeChange = {for (final id in hosts.keys) id: 0.0};
+      final loot = {for (final id in hosts.keys) id: 0.0};
+      var myGain = 0.0;
+      var myLoot = 0.0;
+      final gone = <String>{};
+      for (final z in taken) {
+        final data = snaps[z]!.data();
+        if (kept.contains(z)) {
+          myGain += _buildingIncomeOf(data, z, forInsurgent: true);
+        }
+        final host = ownerOf(z);
+        if (host == null || !hosts.containsKey(host)) continue;
+        int stored(String type) => ids
+            .where((id) =>
+                !gone.contains(id) &&
+                ownerOf(id) == host &&
+                _buildingTypeOf(snaps[id]?.data()) == type)
+            .length;
+        final share = GameRules.lootFor(
+          gold: gold[host]!,
+          territories: owned[host]!,
+          buildingType: _buildingTypeOf(data),
+          vaults: stored(GameRules.vault.id),
+          treasuries: stored(GameRules.treasury.id),
+        );
+        gone.add(z);
+        gold[host] = gold[host]! - share;
+        owned[host] = owned[host]! - 1;
+        loot[host] = loot[host]! + share;
+        myLoot += share;
+        incomeChange[host] =
+            incomeChange[host]! - _buildingIncomeOf(data, z);
       }
-      final loot = _lootOf(
-        victimSnap: hostSnap,
-        target: provinceSnap,
-        storage: storageSnaps,
-        now: now,
-      );
+
+      // --- Markets and refineries around the lost territories ---
+      final trades = <String, int>{};
+      for (final id in ids) {
+        if (taken.contains(id)) continue;
+        final building = snaps[id]?.data()?['building'];
+        final owner = ownerOf(id);
+        if (building is! Map || owner == null) continue;
+        final def = GameRules.buildingById(building['type'] as String? ?? '');
+        if (def == null || !def.tradesWithNeighbors) continue;
+        var delta = 0;
+        for (final z in neighborsOf(id).where(taken.contains)) {
+          final type = _buildingTypeOf(snaps[z]!.data());
+          if (ownerOf(z) == owner && def.countsAsPartner(type)) delta--;
+          if (owner == uid &&
+              def.countsAsPartner(kept.contains(z) ? type : 'none')) {
+            delta++;
+          }
+        }
+        if (delta == 0) continue;
+        final before = (building['trades'] as num?)?.toInt() ?? 0;
+        final after = before + delta < 0 ? 0 : before + delta;
+        trades[id] = after;
+        final change = def.incomeFor(after, id) - def.incomeFor(before, id);
+        if (owner == uid) {
+          myGain += change;
+        } else if (incomeChange.containsKey(owner)) {
+          incomeChange[owner] = incomeChange[owner]! + change;
+        }
+      }
 
       // ---- writes ----
-      final type = _buildingTypeOf(data);
-      final keep = type != 'none' && GameRules.isPlainBuilding(type);
-      final hostIncomeLoss =
-          hostId == null ? 0.0 : _buildingIncomeOf(data, provinceId);
-      final keptIncome =
-          keep ? _buildingIncomeOf(data, provinceId, forInsurgent: true) : 0.0;
-      final shift = _shiftTrades(
-        tx,
-        neighborSnaps,
-        fromOwner: hostId,
-        toOwner: uid,
-        capturedBuildingType: keep ? 'none' : type,
-      );
+      for (final z in taken) {
+        tx.update(ref(z), {
+          'ownerId': uid,
+          if (kept.contains(z))
+            'building.insurgent': FieldValue.delete()
+          else
+            'building': {'type': 'none', 'level': 0},
+        });
+      }
+      for (final entry in trades.entries) {
+        tx.update(ref(entry.key), {'building.trades': entry.value});
+      }
 
-      tx.update(provinceRef, {
-        'ownerId': uid,
-        if (keep)
-          'building.insurgent': FieldValue.delete()
-        else
-          'building': {'type': 'none', 'level': 0},
-      });
-
+      final eliminated = [
+        for (final id in hosts.keys)
+          if (owned[id]! <= 0) id,
+      ];
+      final mine = _ownedCount(playerSnap);
       tx.update(playerRef, {
         ..._settledIncomeUpdate(
           playerSnap,
-          owned: 1,
-          buildingIncome: keptIncome + shift.gain,
+          owned: mine + taken.length,
+          buildingIncome:
+              (mine == 0 ? 0 : _buildingIncome(playerSnap)) + myGain,
           now: now,
-          spend: -loot,
+          spend: -myLoot,
         ),
         'insurgentIn': FieldValue.delete(),
         'insurgentSince': FieldValue.delete(),
+        'insurgentExtra': FieldValue.delete(),
+        if (eliminated.isNotEmpty)
+          'kills': FieldValue.increment(eliminated.length),
       });
 
-      var eliminated = false;
-      if (hostRef != null && hostSnap != null && hostSnap.exists) {
-        final left = _ownedCount(hostSnap) - 1;
-        eliminated = left <= 0;
+      for (final h in hosts.entries) {
         tx.update(
-          hostRef,
+          _playerRef(gameId, h.key),
           _settledIncomeUpdate(
-            hostSnap,
-            owned: left,
-            buildingIncome:
-                _buildingIncome(hostSnap) - hostIncomeLoss - shift.loss,
+            h.value,
+            owned: owned[h.key]!,
+            buildingIncome: _buildingIncome(h.value) + incomeChange[h.key]!,
             now: now,
-            spend: loot,
+            spend: loot[h.key]!,
           ),
         );
       }
 
-      _logEvent(tx, gameId, 'overthrow', {
-        'actorId': uid,
-        'actorName': _nameOf(playerSnap),
-        'actorColor': _colorOf(playerSnap),
-        if (hostId != null) ...{
-          'defenderId': hostId,
-          'defenderName': _nameOf(hostSnap),
-          'defenderColor': _colorOf(hostSnap),
-        },
-        'targetId': provinceId,
-      });
-      if (eliminated && hostId != null) {
+      for (final z in taken) {
+        final host = ownerOf(z);
+        _logEvent(tx, gameId, 'overthrow', {
+          'actorId': uid,
+          'actorName': _nameOf(playerSnap),
+          'actorColor': _colorOf(playerSnap),
+          if (host != null) ...{
+            'defenderId': host,
+            'defenderName': _nameOf(hosts[host]),
+            'defenderColor': _colorOf(hosts[host]),
+          },
+          'targetId': z,
+        });
+      }
+      for (final host in eliminated) {
         _logEvent(tx, gameId, 'eliminated', {
           'actorId': uid,
           'actorName': _nameOf(playerSnap),
           'actorColor': _colorOf(playerSnap),
-          'victimId': hostId,
-          'victimName': _nameOf(hostSnap),
-          'victimColor': _colorOf(hostSnap),
-          'targetId': provinceId,
+          'victimId': host,
+          'victimName': _nameOf(hosts[host]),
+          'victimColor': _colorOf(hosts[host]),
+          'targetId': taken.lastWhere((z) => ownerOf(z) == host),
         });
-        tx.update(playerRef, {'kills': FieldValue.increment(1)});
       }
       return null;
     });

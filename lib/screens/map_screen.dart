@@ -24,12 +24,12 @@ import '../models/province_state.dart';
 import '../painters/insurgency_mask_painter.dart';
 import '../painters/insurgent_mark_painter.dart';
 import '../painters/map_painter.dart';
-import '../screens/insurgency_screen.dart';
 import '../screens/how_to_play_screen.dart';
 import '../services/spawn_candidates.dart';
 import '../widgets/death_overlay.dart';
 import '../screens/log_screen.dart';
 import '../screens/income_screen.dart';
+import '../screens/insurgent_income_screen.dart';
 import '../screens/profile_screen.dart';
 import '../screens/updates_screen.dart';
 import '../services/firestore_service.dart';
@@ -40,6 +40,7 @@ import '../widgets/attack_dialog.dart';
 import '../widgets/country_info_panel.dart';
 import '../widgets/gold_amount.dart';
 import '../widgets/insurgency_panel.dart';
+import '../widgets/player_tag.dart';
 import '../widgets/map_viewport.dart';
 import '../widgets/navy_menu.dart';
 import '../widgets/port_menu.dart';
@@ -488,6 +489,23 @@ class _MapScreenState extends State<MapScreen>
   /// Last hideout state the insurgent's income was synced for.
   String? _insurgentSyncKey;
 
+  /// Choosing a first hideout.
+  bool _picking = false;
+  bool _insurgencyBusy = false;
+
+  /// The hideouts the view was last built for.
+  String _zoneKey = '';
+
+  /// Sweep of the stripes over a newly infiltrated territory.
+  String? _spreadId;
+  late final AnimationController _spreadCtl = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 1100),
+  );
+
+  /// Last automatic overthrow attempt per player.
+  final Map<String, DateTime> _autoTried = {};
+
   // --- Camera pan toward the war zone -----------------------------------
   /// Last viewport size, remembered so the camera can be moved from code.
   Size _viewport = Size.zero;
@@ -546,7 +564,10 @@ class _MapScreenState extends State<MapScreen>
     _fleetTimer =
         Timer.periodic(const Duration(seconds: 1), (_) => _tickFleets());
     _spyTimer =
-        Timer.periodic(const Duration(seconds: 1), (_) => _tickSpies());
+        Timer.periodic(const Duration(seconds: 1), (_) {
+      _tickSpies();
+      _tickInsurgencies();
+    });
 
     _provincesSub = _firestore
         .watchProvinces(gameId: widget.gameId)
@@ -620,6 +641,7 @@ class _MapScreenState extends State<MapScreen>
     _notifs.dispose();
     _bombCtl.dispose();
     _provinceStates.dispose();
+    _spreadCtl.dispose();
     _players.dispose();
     _dataReady.dispose();
     _controller.dispose();
@@ -979,44 +1001,66 @@ class _MapScreenState extends State<MapScreen>
       return;
     }
     final hostId = _players.value[_uid]?.insurgentIn;
+    final key = _players.value[_uid]?.insurgentZones.join(',') ?? '';
     if (hostId != _zoneHostId) {
+      _zoneKey = key;
       if (hostId == null) {
         _leaveZone();
       } else {
         unawaited(_enterZone(hostId));
       }
+    } else if (hostId != null && key != _zoneKey) {
+      // Spread: widen the view to the new hideout and its neighbours.
+      _zoneKey = key;
+      final (provinces, rect) = _zoneOf();
+      setState(() {
+        _zoneProvinces = provinces;
+        if (_zoneRect != null) _zoneRect = rect;
+      });
+      _configureCamera(_viewport);
     }
     _maybeSyncInsurgentIncome();
   }
 
-  /// Keeps the insurgent's income in step with the hideout's building.
+  /// Keeps the insurgent's income in step with the buildings around.
   void _maybeSyncInsurgentIncome() {
-    final hostId = _players.value[_uid]?.insurgentIn;
-    if (hostId == null) {
+    final zones = _players.value[_uid]?.insurgentZones ?? const <String>[];
+    if (zones.isEmpty) {
       _insurgentSyncKey = null;
       return;
     }
-    if (!_provincesLoaded) return;
-    final s = _provinceStates.value[hostId];
-    final key = '$hostId|${s?.ownerId}|${s?.buildingType}|${s?.buildingLevel}';
+    if (!_provincesLoaded || !_controller.isLoaded) return;
+    final ids = {
+      ...zones,
+      for (final z in zones) ..._controller.neighborsOf(z),
+    };
+    final key = ids.map((id) {
+      final s = _provinceStates.value[id];
+      return '$id|${s?.ownerId}|${s?.buildingType}|${s?.buildingLevel}';
+    }).join(';');
     if (key == _insurgentSyncKey) return;
     _insurgentSyncKey = key;
     _firestore
-        .syncInsurgentIncome(gameId: widget.gameId, uid: _uid)
+        .syncInsurgentIncome(
+          gameId: widget.gameId,
+          uid: _uid,
+          neighborsOf: _controller.neighborsOf,
+        )
         .catchError((Object e) => debugPrint('Insurgent income sync: $e'));
   }
 
-  Future<void> _enterZone(String hostId) async {
-    final host = _controller.provinceById(hostId);
-    if (host == null) return;
-    _zoneHostId = hostId;
-
-    final provinces = <Province>[host];
-    for (final id in _controller.neighborsOf(hostId)) {
-      final p = _controller.provinceById(id);
-      if (p != null) provinces.add(p);
-    }
-    var rect = host.bounds;
+  /// The hideouts and their neighbours, and the camera area around them.
+  (List<Province>, Rect) _zoneOf() {
+    final zones = _players.value[_uid]?.insurgentZones ?? const <String>[];
+    final ids = {
+      ...zones,
+      for (final z in zones) ..._controller.neighborsOf(z),
+    };
+    final provinces = [
+      for (final id in ids)
+        if (_controller.provinceById(id) case final p?) p,
+    ];
+    var rect = provinces.first.bounds;
     for (final p in provinces) {
       rect = rect.expandToInclude(p.bounds);
     }
@@ -1031,6 +1075,15 @@ class _MapScreenState extends State<MapScreen>
         height: minSide * 0.6,
       );
     }
+    return (provinces, rect);
+  }
+
+  Future<void> _enterZone(String hostId) async {
+    final host = _controller.provinceById(hostId);
+    if (host == null) return;
+    _zoneHostId = hostId;
+
+    final (provinces, rect) = _zoneOf();
 
     _controller.clearSelection();
     setState(() => _zoneProvinces = provinces);
@@ -1081,24 +1134,6 @@ class _MapScreenState extends State<MapScreen>
     });
   }
 
-  /// The three most powerful territories somebody else owns.
-  List<InsurgencyCandidate> _topPowerCandidates() {
-    final list = <InsurgencyCandidate>[];
-    _provinceStates.value.forEach((id, s) {
-      final owner = s.ownerId;
-      if (owner == null || owner == _uid) return;
-      final province = _controller.provinceById(id);
-      if (province == null) return;
-      list.add(InsurgencyCandidate(
-        province: province,
-        state: s,
-        owner: _players.value[owner],
-      ));
-    });
-    list.sort((a, b) => b.state.troops.compareTo(a.state.troops));
-    return list.take(3).toList();
-  }
-
   /// True when no country is free to respawn in.
   bool _mapFull() {
     for (final id in spawnCandidatesFor(_controller.provinces)) {
@@ -1107,20 +1142,273 @@ class _MapScreenState extends State<MapScreen>
     return true;
   }
 
-  /// "Respawn as insurgency" button of the death screen.
+  /// "Respawn as insurgency": shows the map to tap a hideout on.
   Future<void> _openInsurgencyPicker() async {
-    await Navigator.of(context).push<String>(
-      MaterialPageRoute(
-        builder: (_) => InsurgencyScreen(
-          candidates: _topPowerCandidates(),
-          onConfirm: (id) => _firestore.respawnAsInsurgent(
-            gameId: widget.gameId,
-            uid: _uid,
-            provinceId: id,
+    _controller.clearSelection();
+    setState(() => _picking = true);
+  }
+
+  /// The bottom card while choosing where to rebel and while rebelling:
+  /// the tapped territory and what can be done there.
+  Widget _rebelCard() {
+    return Positioned(
+      left: ConqueraSpace.md,
+      right: ConqueraSpace.md,
+      bottom: ConqueraSpace.md,
+      child: SafeArea(
+        top: false,
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 420),
+            child: ListenableBuilder(
+              listenable:
+                  Listenable.merge([_controller, _provinceStates, _players]),
+              builder: (context, _) {
+                final province = _controller.selectedProvince;
+                if (province == null && !_picking) {
+                  return const SizedBox.shrink();
+                }
+                return Material(
+                  color: ConqueraColors.surface,
+                  elevation: 8,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    side: BorderSide(color: ConqueraColors.divider),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.all(ConqueraSpace.md),
+                    child: province == null
+                        ? Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  'Choose a territory to start a rebellion',
+                                  style: ConqueraText.value,
+                                ),
+                              ),
+                              IconButton(
+                                onPressed: () =>
+                                    setState(() => _picking = false),
+                                icon: const Icon(Icons.close),
+                              ),
+                            ],
+                          )
+                        : _rebelDetails(province),
+                  ),
+                );
+              },
+            ),
           ),
         ),
       ),
     );
+  }
+
+  Widget _rebelDetails(Province province) {
+    const blue = Color(0xFF2563EB);
+    final me = _players.value[_uid];
+    final state = _provinceStates.value[province.id];
+    final owner = _players.value[state?.ownerId];
+    final zones = me?.insurgentZones ?? const <String>[];
+    final held = zones.contains(province.id);
+    final hasBuilding = state?.hasBuilding == true;
+
+    final ready = me?.overthrowReadyAt;
+    final full = zones.length >= GameRules.insurgencyMaxZones;
+
+    Widget action(Widget label, VoidCallback? onPressed) => Padding(
+          padding: const EdgeInsets.only(top: ConqueraSpace.md),
+          child: OutlinedButton(
+            onPressed: onPressed,
+            style: OutlinedButton.styleFrom(
+              foregroundColor: blue,
+              side: BorderSide(
+                color: onPressed == null ? ConqueraColors.divider : blue,
+                width: 1.5,
+              ),
+              minimumSize: const Size.fromHeight(44),
+            ),
+            child: label,
+          ),
+        );
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Text(province.name, style: ConqueraText.title),
+            ),
+            IconButton(
+              onPressed: _controller.clearSelection,
+              icon: const Icon(Icons.close),
+            ),
+          ],
+        ),
+        PlayerTag(
+          name: owner?.displayName ??
+              (state?.ownerId == null ? 'Unclaimed' : 'Unknown player'),
+          color: owner?.color,
+          style: ConqueraText.value,
+        ),
+        if (_picking) ...[
+          if (state?.ownerId != null && state?.ownerId != _uid)
+            action(
+              const Text('Spawn insurgency here'),
+              () => _hideIn(province.id),
+            ),
+        ] else if (held) ...[
+          if (!hasBuilding && province.id == me?.insurgentIn)
+            action(
+              const Text('Build'),
+              () => _openInsurgentBuild(province.id),
+            ),
+        ] else
+          // Ticks, so the cooldown counts down.
+          StreamBuilder<void>(
+            stream: Stream<void>.periodic(const Duration(seconds: 1)),
+            builder: (context, _) {
+              final left = ready?.difference(ServerClock.now());
+              final locked =
+                  full && (left == null || left > Duration.zero);
+              return action(
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Text('Expand'),
+                    const SizedBox(width: ConqueraSpace.sm),
+                    GoldAmount(
+                      GameRules.insurgencyExpandCost,
+                      faded: locked,
+                    ),
+                    if (locked && left != null)
+                      Text('  ·  ${left.inHours}h '
+                          '${left.inMinutes % 60}m ${left.inSeconds % 60}s'),
+                  ],
+                ),
+                locked ? null : () => _expand(province),
+              );
+            },
+          ),
+      ],
+    );
+  }
+
+  /// Runs an insurgency action and shows what went wrong, one at a time.
+  Future<void> _insurgencyAction(Future<void> Function() action) async {
+    if (_insurgencyBusy) return;
+    _insurgencyBusy = true;
+    try {
+      await action();
+    } on GameActionException catch (e) {
+      if (mounted) _toast(e.message);
+    } catch (e) {
+      debugPrint('Insurgency: $e');
+      if (mounted) _toast('Something went wrong. Try again.');
+    } finally {
+      _insurgencyBusy = false;
+    }
+  }
+
+  Future<void> _hideIn(String id) => _insurgencyAction(() async {
+        await _firestore.respawnAsInsurgent(
+          gameId: widget.gameId,
+          uid: _uid,
+          provinceId: id,
+        );
+        _controller.clearSelection();
+        if (mounted) setState(() => _picking = false);
+      });
+
+  Future<void> _expand(Province target) => _insurgencyAction(() async {
+        if (_battleRunning) return;
+        final me = _players.value[_uid];
+        final color = me?.color ?? ConqueraColors.accent;
+        final fighters = {
+          for (final z in me?.insurgentZones ?? const <String>[])
+            if (_controller.neighborsOf(z).contains(target.id)) z,
+        };
+        BattleView view(BattleOutcome outcome) => _battleView(
+              target: target,
+              fighterIds: fighters,
+              defenderSupportIds: const [],
+              attackerColor: color,
+              defenderColor: ConqueraColors.muted,
+              outcome: outcome,
+              showOutlines: false,
+            );
+
+        _controller.clearSelection();
+        _popupAnim.stop();
+        _popupAnim.value = 0;
+        _fx.value = 0;
+        setState(() {
+          _popup = null;
+          // Stripes stay hidden on the target until the sweep is over.
+          _spreadId = target.id;
+          _spreadCtl.value = 0;
+          _battle = view(BattleOutcome.pending);
+        });
+        final pan = _panToTarget(target);
+
+        final bool tooFar;
+        try {
+          tooFar = await _firestore.expandInsurgency(
+            gameId: widget.gameId,
+            uid: _uid,
+            provinceId: target.id,
+            neighborsOf: _controller.neighborsOf,
+          );
+        } catch (_) {
+          if (mounted) _endBattle();
+          rethrow;
+        }
+        await pan;
+        if (!mounted) return;
+
+        Sfx.play('claim');
+        setState(() => _battle = view(BattleOutcome.won));
+        _fx.duration = const Duration(milliseconds: 1100);
+        await _fx.forward(from: 0);
+        if (!mounted) return;
+        _showPopup(target, 'infiltrated ', color, subject: me?.displayName);
+        await _popupAnim.forward(from: 0);
+        if (!mounted) return;
+        // The solid sweep gives way to the stripes.
+        _spreadCtl.value = 1;
+        _endBattle();
+        if (tooFar) {
+          await _firestore.overthrow(
+            gameId: widget.gameId,
+            uid: _uid,
+            neighborsOf: _controller.neighborsOf,
+            force: true,
+          );
+        }
+      });
+
+  /// Overthrows every insurgency that has been hiding too long. Any open
+  /// app does it, so it happens even while the insurgent is away.
+  void _tickInsurgencies() {
+    if (!_provincesLoaded || !_controller.isLoaded) return;
+    final now = ServerClock.now();
+    for (final p in _players.value.values) {
+      final since = p.insurgentSince;
+      if (p.insurgentIn == null || since == null) continue;
+      if (now.difference(since) < GameRules.autoOverthrowDelay) continue;
+      final tried = _autoTried[p.uid];
+      if (tried != null && now.difference(tried).inMinutes < 1) continue;
+      _autoTried[p.uid] = now;
+      _firestore
+          .overthrow(
+            gameId: widget.gameId,
+            uid: p.uid,
+            neighborsOf: _controller.neighborsOf,
+          )
+          .catchError((Object e) => debugPrint('Auto overthrow: $e'));
+    }
   }
 
   Future<void> _overthrow() async {
@@ -1129,7 +1417,7 @@ class _MapScreenState extends State<MapScreen>
     await _firestore.overthrow(
       gameId: widget.gameId,
       uid: _uid,
-      neighborIds: _controller.neighborsOf(id),
+      neighborsOf: _controller.neighborsOf,
     );
     if (mounted) unawaited(_flyToTerritory(id));
   }
@@ -1273,12 +1561,13 @@ class _MapScreenState extends State<MapScreen>
     final width = _controller.mapSize.width;
     final out = <String>{};
     for (final player in _players.value.values) {
-      final id = player.insurgentIn;
-      if (id == null || player.uid == _uid) continue;
+      if (player.uid == _uid) continue;
+      for (final id in player.insurgentZones) {
       final anchor = _controller.provinceById(id)?.anchor;
       if (anchor != null &&
           guards.any((g) => SpyService.inCircle(anchor, g.$1, g.$2, width))) {
         out.add(id);
+      }
       }
     }
     return out;
@@ -3201,13 +3490,21 @@ class _MapScreenState extends State<MapScreen>
   void _openIncome() {
     Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) => IncomeScreen(
-          uid: _uid,
-          players: _players,
-          provinces: _provinceStates,
-          provinceNames: _provinceNames,
-          neighborsOf: _controller.neighborsOf,
-        ),
+        builder: (_) => _players.value[_uid]?.insurgentIn != null
+            ? InsurgentIncomeScreen(
+                uid: _uid,
+                players: _players,
+                provinces: _provinceStates,
+                provinceNames: _provinceNames,
+                neighborsOf: _controller.neighborsOf,
+              )
+            : IncomeScreen(
+                uid: _uid,
+                players: _players,
+                provinces: _provinceStates,
+                provinceNames: _provinceNames,
+                neighborsOf: _controller.neighborsOf,
+              ),
       ),
     );
   }
@@ -3343,7 +3640,6 @@ class _MapScreenState extends State<MapScreen>
     final start = _pointerDown;
     _pointerDown = null;
     if (start == null) return;
-    if (_zoneHostId != null) return; // nothing to select while hiding
     if ((e.position - start).distance <= _tapSlop) {
       // The scene holds two copies of the world: fold the tap back onto
       // the first one.
@@ -3356,6 +3652,16 @@ class _MapScreenState extends State<MapScreen>
         point = _fleetBaseAt(point, scale)?.anchor ?? point;
       }
       _controller.selectAt(point, scale: scale);
+      // Choosing or playing as a rebel: a tap only selects, and the rebel
+      // card shows what can be done there. A rebel can't pick the blacked
+      // out land.
+      if (_picking || _zoneHostId != null) {
+        final id = _controller.selectedProvince?.id;
+        if (!_picking && id != null && !_inZone(id)) {
+          _controller.clearSelection();
+        }
+        return;
+      }
       if (_panelHidden) setState(() => _panelHidden = false);
       if (_missileSiloId != null) _onMissileTap();
       if (_navalBaseId != null) _onNavalTap();
@@ -3675,7 +3981,16 @@ class _MapScreenState extends State<MapScreen>
                                           child: CustomPaint(
                                             size: sceneSize,
                                             painter: InsurgencyStripePainter(
-                                              host: _zoneProvinces.first,
+                                              hosts: [
+                                                for (final p in _zoneProvinces)
+                                                  if (_players.value[_uid]
+                                                          ?.insurgentZones
+                                                          .contains(p.id) ??
+                                                      false)
+                                                    p,
+                                              ],
+                                              spreadId: _spreadId,
+                                              spread: _spreadCtl,
                                               color: _players.value[_uid]?.color ??
                                                   ConqueraColors.danger,
                                               wrapWidth: mapSize.width,
@@ -3746,7 +4061,10 @@ class _MapScreenState extends State<MapScreen>
                                             size: sceneSize,
                                             painter: InsurgencyMaskPainter(
                                               visible: _zoneProvinces,
-                                              hostId: _zoneHostId,
+                                              hostIds: {
+                                                ...?_players.value[_uid]
+                                                    ?.insurgentZones,
+                                              },
                                               wrapWidth: mapSize.width,
                                               progress: _maskCtl,
                                             ),
@@ -3971,6 +4289,8 @@ class _MapScreenState extends State<MapScreen>
                         curve: Curves.easeOut,
                         alignment: Alignment.topCenter,
                         child: selected == null ||
+                                _picking ||
+                                _zoneHostId != null ||
                                 (_panelHidden && aimId == null)
                             ? const SizedBox(width: double.infinity)
                             : CountryInfoPanel(
@@ -4087,8 +4407,12 @@ class _MapScreenState extends State<MapScreen>
             onOpenLog: _openLog,
             onOpenHowToPlay: _openHowToPlay,
           ),
+          if (_picking || _players.value[_uid]?.insurgentIn != null)
+            _rebelCard(),
           Positioned.fill(
-            child: DeathOverlay(
+            child: Offstage(
+              offstage: _picking,
+              child: DeathOverlay(
               players: _players,
               provinces: _provinceStates,
               ready: _dataReady,
@@ -4100,6 +4424,7 @@ class _MapScreenState extends State<MapScreen>
               onInsurgency: _openInsurgencyPicker,
               mapFull: _mapFull,
               onQuit: _quit,
+              ),
             ),
           ),
           if (widget.loader case final loader? when !_loaderGone)

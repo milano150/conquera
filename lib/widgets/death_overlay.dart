@@ -9,7 +9,6 @@ import '../models/province_state.dart';
 import '../models/update_entry.dart';
 import '../services/firestore_service.dart' show GameActionException;
 import '../theme/conquera_theme.dart';
-import 'player_tag.dart';
 
 /// Full-screen "You died" screen. Put it on top of everything in a Stack
 /// that fills the screen. It watches the live world data itself: when the
@@ -347,15 +346,15 @@ class _DeathOverlayState extends State<DeathOverlay> {
                           ],
                           SizedBox(
                             height: 44,
-                            child: full
-                                ? FilledButton(
-                                    onPressed: busy ? null : widget.onInsurgency,
-                                    child: const Text('Respawn as insurgency'),
-                                  )
-                                : OutlinedButton(
-                                    onPressed: busy ? null : widget.onInsurgency,
-                                    child: const Text('Respawn as insurgency'),
-                                  ),
+                            child: OutlinedButton(
+                              onPressed: busy ? null : widget.onInsurgency,
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: const Color(0xFF2563EB),
+                                side: const BorderSide(
+                                    color: Color(0xFF2563EB), width: 1.5),
+                              ),
+                              child: const Text('Respawn as insurgency'),
+                            ),
                           ),
                           const SizedBox(height: ConqueraSpace.sm),
                           SizedBox(
@@ -405,12 +404,11 @@ class _DeathOverlayState extends State<DeathOverlay> {
     );
   }
 
-  /// "Your last territory, X, was taken by" + the invader. Falls back to a
-  /// plain line when the attack can't be found.
+  /// "Killed off by" + the invader's name in their color.
   Widget _who(UpdateEntry? invasion, PlayerState? invader) {
     final text = ConqueraText.value.copyWith(
       color: ConqueraColors.muted,
-      fontSize: 14.5,
+      fontSize: 16,
       height: 1.4,
     );
     if (invasion == null) {
@@ -420,23 +418,21 @@ class _DeathOverlayState extends State<DeathOverlay> {
         style: text,
       );
     }
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Text(
-          'Your last territory, ${widget.provinceName(invasion.targetId)}, '
-          'was taken by',
-          textAlign: TextAlign.center,
-          style: text,
-        ),
-        const SizedBox(height: ConqueraSpace.sm),
-        PlayerTag(
-          name: invader?.displayName ?? 'another player',
-          color: invader?.color,
-          square: true,
-          style: ConqueraText.name.copyWith(fontSize: 20),
-        ),
-      ],
+    return Text.rich(
+      TextSpan(
+        text: 'killed off by ',
+        children: [
+          TextSpan(
+            text: invader?.displayName ?? 'another player',
+            style: TextStyle(
+              color: invader?.color,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ],
+      ),
+      textAlign: TextAlign.center,
+      style: text,
     );
   }
 }

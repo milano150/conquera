@@ -27,6 +27,7 @@ class InsurgencyPanel extends StatefulWidget {
   final VoidCallback onBuild;
 
   const InsurgencyPanel({
+
     super.key,
     required this.territoryName,
     required this.hostName,

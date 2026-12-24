@@ -1,3 +1,7 @@
+import 'dart:math';
+import 'dart:ui' as ui;
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../models/province.dart';
@@ -10,7 +14,7 @@ class InsurgencyMaskPainter extends CustomPainter {
 
   /// The hideout itself: drawn fully. Every other visible province is only
   /// half see-through ([neighborDim] of black over it).
-  final String? hostId;
+  final Set<String> hostIds;
   final double wrapWidth;
   final Animation<double> progress;
 
@@ -21,7 +25,7 @@ class InsurgencyMaskPainter extends CustomPainter {
 
   InsurgencyMaskPainter({
     required this.visible,
-    required this.hostId,
+    required this.hostIds,
     required this.wrapWidth,
     required this.progress,
   }) : super(repaint: progress);
@@ -53,7 +57,7 @@ class InsurgencyMaskPainter extends CustomPainter {
       ..color = Color.fromRGBO(0, 0, 0, a * neighborDim);
     for (var i = 0; i < copies; i++) {
       for (final p in visible) {
-        if (p.id == hostId) continue;
+        if (hostIds.contains(p.id)) continue;
         canvas.drawPath(p.path.shift(Offset(i * wrapWidth, 0)), dim);
       }
     }
@@ -64,7 +68,7 @@ class InsurgencyMaskPainter extends CustomPainter {
       ..color = Color.fromRGBO(255, 255, 255, a * hostBrightness);
     for (var i = 0; i < copies; i++) {
       for (final p in visible) {
-        if (p.id != hostId) continue;
+        if (!hostIds.contains(p.id)) continue;
         canvas.drawPath(p.path.shift(Offset(i * wrapWidth, 0)), glow);
       }
     }
@@ -73,58 +77,70 @@ class InsurgencyMaskPainter extends CustomPainter {
   @override
   bool shouldRepaint(InsurgencyMaskPainter old) =>
       old.visible != visible ||
-      old.hostId != hostId ||
+      !setEquals(old.hostIds, hostIds) ||
       old.wrapWidth != wrapWidth;
 }
 
-/// Diagonal zebra stripes in the insurgent's color over the hideout, to show
-/// the territory is also theirs. Fades in and out with [progress].
+/// Fine diagonal zebra stripes in the insurgent's color over every hideout.
+/// [spread] sweeps the stripes over [spreadId] from its middle.
 class InsurgencyStripePainter extends CustomPainter {
-  final Province? host;
+  final List<Province> hosts;
   final Color color;
   final double wrapWidth;
   final Animation<double> progress;
+  final String? spreadId;
+  final Animation<double> spread;
 
   InsurgencyStripePainter({
-    required this.host,
+    required this.hosts,
     required this.color,
     required this.wrapWidth,
     required this.progress,
-  }) : super(repaint: progress);
+    required this.spreadId,
+    required this.spread,
+  }) : super(repaint: Listenable.merge([progress, spread]));
 
   @override
   void paint(Canvas canvas, Size size) {
-    final h = host;
-    final t = progress.value;
-    if (h == null || t <= 0) return;
+    final t = progress.value.clamp(0.0, 1.0);
+    if (hosts.isEmpty || t <= 0) return;
 
-    // Stripe size is in map units, so it scales with the zoom like the
-    // territory does.
-    final unit = (wrapWidth > 0 ? wrapWidth : size.width / 2) * 0.006;
+    // A repeating gradient gives soft, even stripes at any zoom (separate
+    // thin lines come out jagged). The size is in map units.
+    final period = (wrapWidth > 0 ? wrapWidth : size.width / 2) * 0.0032;
+    final step = period / sqrt2;
+    final clear = color.withAlpha(0);
     final paint = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeCap = StrokeCap.butt
-      ..strokeWidth = unit
-      ..color = color.withAlpha((170 * t.clamp(0.0, 1.0)).round());
+      ..isAntiAlias = true
+      ..color = Color.fromRGBO(0, 0, 0, 0.85 * t)
+      ..shader = ui.Gradient.linear(
+        Offset.zero,
+        Offset(step, step),
+        [color, color, clear, clear, color],
+        const [0.0, 0.34, 0.5, 0.84, 1.0],
+        TileMode.repeated,
+      );
 
-    final copies = wrapWidth > 0 ? 2 : 1;
-    final b = h.bounds;
-    for (var i = 0; i < copies; i++) {
-      canvas.save();
-      canvas.translate(i * wrapWidth, 0);
-      canvas.clipPath(h.path);
-      for (var x = b.left - b.height; x < b.right; x += unit * 2) {
-        canvas.drawLine(
-          Offset(x, b.bottom),
-          Offset(x + b.height, b.top),
-          paint,
-        );
+    for (var i = 0; i < (wrapWidth > 0 ? 2 : 1); i++) {
+      for (final h in hosts) {
+        canvas.save();
+        canvas.translate(i * wrapWidth, 0);
+        if (h.id == spreadId) {
+          final r = (h.bounds.longestSide * 1.5) *
+              Curves.easeInOut.transform(spread.value);
+          canvas.clipPath(Path()
+            ..addOval(Rect.fromCircle(center: h.anchor, radius: r)));
+        }
+        canvas.drawPath(h.path, paint);
+        canvas.restore();
       }
-      canvas.restore();
     }
   }
 
   @override
   bool shouldRepaint(InsurgencyStripePainter old) =>
-      old.host != host || old.color != color || old.wrapWidth != wrapWidth;
+      !listEquals(old.hosts, hosts) ||
+      old.color != color ||
+      old.spreadId != spreadId ||
+      old.wrapWidth != wrapWidth;
 }
