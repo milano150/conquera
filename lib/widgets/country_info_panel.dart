@@ -75,6 +75,9 @@ class CountryInfoPanel extends StatelessWidget {
   final bool useCancel;
   final VoidCallback? onUseCancel;
 
+  /// Anti espionage has spotted an insurgent here.
+  final bool insurgency;
+
   const CountryInfoPanel({
     super.key,
     required this.name,
@@ -102,6 +105,7 @@ class CountryInfoPanel extends StatelessWidget {
     this.useEnabled = true,
     this.useCancel = false,
     this.onUseCancel,
+    this.insurgency = false,
   });
 
   @override
@@ -170,6 +174,15 @@ class CountryInfoPanel extends StatelessWidget {
                           label: 'Building',
                           child: Text(building, style: ConqueraText.value),
                         ),
+                        if (insurgency)
+                          StatBlock(
+                            label: 'Insurgency',
+                            child: Text(
+                              'Detected',
+                              style: ConqueraText.value
+                                  .copyWith(color: ConqueraColors.danger),
+                            ),
+                          ),
                       ],
                     ),
                   ),

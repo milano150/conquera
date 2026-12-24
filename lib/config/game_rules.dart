@@ -87,6 +87,14 @@ class BuildingDef {
   /// sonar). A fraction of the map width; 0 = none.
   final double sonarRadius;
 
+  /// Range (share of the map width) in which spies are caught and insurgents
+  /// spotted. It doesn't lift the fog of war.
+  final double guardRadius;
+
+  /// Reach (share of the map width) of a radar that only looks one way, chosen
+  /// when it is built (see [sectorSweep]).
+  final double sectorRadius;
+
   /// How far this building can fire missiles, as a fraction of the map
   /// width (a missile silo); 0 = it can't.
   final double missileRadius;
@@ -137,6 +145,8 @@ class BuildingDef {
     this.blocksAttacks = false,
     this.revealRadius = 0,
     this.sonarRadius = 0,
+    this.guardRadius = 0,
+    this.sectorRadius = 0,
     this.missileRadius = 0,
     this.navalRadius = 0,
     this.suppliedBy = const {},
@@ -891,6 +901,86 @@ class GameRules {
   /// Power a missile hit removes from the target territory.
   static const double missilePowerDamage = 20;
 
+  /// Sends a spy to any territory in the world (see SpyService).
+  static const BuildingDef spyNetworker = BuildingDef(
+    id: 'spy_networker',
+    name: 'Spy networker',
+    icon: Icons.person_search,
+    cost: 600,
+    useIcon: Icons.travel_explore,
+    effect: 'Spies on any territory',
+    details: 'Press the button to send a spy to any territory in the world. '
+        'Once there it shows the owner, power and building live. After you '
+        'disconnect, or the spy is caught, it needs 12 hours before the next '
+        'one.',
+  );
+
+  static const BuildingDef antiEspionage = BuildingDef(
+    id: 'anti_espionage',
+    name: 'Anti espionage',
+    icon: Icons.policy,
+    cost: 300,
+    guardRadius: 0.035,
+    effect: 'Catches spies nearby',
+    details: 'Catches enemy spies in every territory of yours inside its '
+        'range, and marks any insurgent hiding in that range. Select it on '
+        'the map to see the range.',
+  );
+
+  // TODO: 3 hours once testing is done.
+  static const Duration spyTravelTime = Duration(seconds: 10);
+  static const Duration spyCooldown = Duration(hours: 12);
+  static const Color spyColor = Color(0xFF8B5CF6);
+
+  /// Shows every player's share of each resource.
+  static const BuildingDef exportTracker = BuildingDef(
+    id: 'export_tracker',
+    name: 'Global export tracker',
+    icon: Icons.pie_chart,
+    cost: 500,
+    requiresNeighbor: {'port'},
+    useIcon: Icons.query_stats,
+    effect: 'Tracks world production',
+    details: 'Must be built next to one of your ports. Press the button to see '
+        'each player\'s share of every resource produced in the world.',
+  );
+  static const Color exportColor = Color(0xFF0891B2);
+
+  /// A radar that looks in one of 8 directions, further than a plain radar.
+  static const BuildingDef directionalRadar = BuildingDef(
+    id: 'directional_radar',
+    name: 'Directional radar',
+    icon: Icons.satellite_alt,
+    cost: 110,
+    useIcon: Icons.explore,
+    sectorRadius: 0.033,
+    effect: 'Reveals one direction',
+    details: 'Shows the buildings and power of territories in a wide beam in '
+        'one of 8 directions. Press the button to aim it; after that it needs '
+        '12 hours before it can be turned again. Select it on the map to see '
+        'the beam.',
+  );
+
+  /// Width of a directional radar's beam, in radians (120 degrees).
+  static const double sectorSweep = 2 * 3.141592653589793 / 3;
+
+  static const Duration radarTurnCooldown = Duration(hours: 12);
+
+  static double sectorRadiusOf(String buildingType) =>
+      buildingById(buildingType)?.sectorRadius ?? 0;
+
+  /// The 8 directions, clockwise from north (the stored value is the index).
+  static const List<String> directionNames = [
+    'North',
+    'North-east',
+    'East',
+    'South-east',
+    'South',
+    'South-west',
+    'West',
+    'North-west',
+  ];
+
   static const List<BuildingDef> buildings = [
     port,
     chokepoint,
@@ -908,6 +998,10 @@ class GameRules {
     wall,
     dome,
     watchtower,
+    spyNetworker,
+    antiEspionage,
+    exportTracker,
+    directionalRadar,
     radar,
     highAltitudeRadar,
     sonar,
@@ -998,6 +1092,10 @@ class GameRules {
   /// Sonar range of a building as a fraction of the map width (0 = none).
   static double sonarRadiusOf(String buildingType) =>
       buildingById(buildingType)?.sonarRadius ?? 0;
+
+  /// Anti espionage range as a fraction of the map width (0 = none).
+  static double guardRadiusOf(String buildingType) =>
+      buildingById(buildingType)?.guardRadius ?? 0;
 
   /// Missile range of a building as a fraction of the map width (0 = none).
   static double missileRadiusOf(String buildingType) =>

@@ -666,7 +666,10 @@ class FirestoreService {
               snap.data()?['ownerId'] == uid &&
               building.requiresNeighbor
                   .contains(_buildingTypeOf(snap.data())))) {
-        return 'A ${building.name} needs a bordering naval base of yours.';
+        final needed = building.requiresNeighbor
+            .map((id) => GameRules.buildingById(id)?.name.toLowerCase() ?? id)
+            .join(' or ');
+        return 'A ${building.name} needs a bordering $needed of yours.';
       }
       if (building.suppliedBy.isNotEmpty && trades == 0) {
         return 'A ${building.name} needs a bordering rig or oil field of yours.';
@@ -759,10 +762,19 @@ class FirestoreService {
         delta: -1,
       );
 
+      final now = ServerClock.now();
+      final old = data?['building'];
       tx.update(provinceRef, {
         'building': {'type': 'none', 'level': 0},
+        // Destroying a spy networker with a spy out is no way around the
+        // cooldown.
+        if (old is Map &&
+            old['spyTo'] != null &&
+            old['spyCaught'] != true) ...{
+          'spyReadyAt': Timestamp.fromDate(now.add(GameRules.spyCooldown)),
+          'spyReadyBy': uid,
+        },
       });
-      final now = ServerClock.now();
       tx.update(playerRef, {
         ..._settledIncomeUpdate(
           playerSnap,

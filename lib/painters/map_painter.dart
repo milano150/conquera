@@ -1092,8 +1092,26 @@ class BadgePainter extends CustomPainter {
 ///
 /// Circles are drawn for every copy of the world, so they wrap around the
 /// map edge.
+/// A directional radar's beam: centre, radius and the angle it looks at.
+typedef RadarCone = (Offset, double, double);
+
+/// Is [point] inside the beam [cone] on a map [wrapWidth] wide?
+bool coneContains(RadarCone cone, Offset point, double wrapWidth) {
+  final (centre, radius, angle) = cone;
+  var dx = point.dx - centre.dx;
+  if (wrapWidth > 0) dx -= wrapWidth * (dx / wrapWidth).round();
+  final dy = point.dy - centre.dy;
+  if (dx * dx + dy * dy > radius * radius) return false;
+  var off = (atan2(dy, dx) - angle) % (2 * pi);
+  if (off > pi) off = 2 * pi - off;
+  return off <= GameRules.sectorSweep / 2;
+}
+
 class RadarPainter extends CustomPainter {
   final List<(Offset, double)> circles;
+
+  /// Beams lit together with the radar circles.
+  final List<RadarCone> cones;
 
   /// When set, the ring look is used (a missile silo's range is red).
   final Color? edgeColor;
@@ -1110,6 +1128,7 @@ class RadarPainter extends CustomPainter {
   RadarPainter({
     required this.circles,
     required this.progress,
+    this.cones = const [],
     this.edgeColor,
     this.wrapWidth = 0,
     this.beams,
@@ -1117,7 +1136,7 @@ class RadarPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    if (circles.isEmpty || progress <= 0) return;
+    if ((circles.isEmpty && cones.isEmpty) || progress <= 0) return;
     final offsets = wrapWidth > 0 ? [0.0, wrapWidth, wrapWidth * 2] : [0.0];
 
     final edge = edgeColor;
@@ -1177,6 +1196,18 @@ class RadarPainter extends CustomPainter {
         canvas.drawCircle(Offset(c.dx + dx, c.dy), radius * grow, hole);
       }
     }
+    for (final (c, radius, angle) in cones) {
+      for (final dx in offsets) {
+        final center = Offset(c.dx + dx, c.dy);
+        canvas.drawArc(
+          Rect.fromCircle(center: center, radius: radius * grow),
+          angle - GameRules.sectorSweep / 2,
+          GameRules.sectorSweep,
+          true,
+          hole,
+        );
+      }
+    }
     canvas.restore();
   }
 
@@ -1217,6 +1248,7 @@ class RadarPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant RadarPainter old) =>
       !listEquals(old.circles, circles) ||
+      !listEquals(old.cones, cones) ||
       old.edgeColor != edgeColor ||
       old.progress != progress ||
       old.wrapWidth != wrapWidth ||

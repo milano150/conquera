@@ -8,6 +8,7 @@ import '../models/province_state.dart';
 import '../services/server_clock.dart';
 import '../services/sonar_beam.dart';
 import '../theme/conquera_theme.dart';
+import 'map_painter.dart';
 
 /// One fleet's trip along [route] (points at sea, base end first). The dashed
 /// line runs from the territory centre [from], along the route, to [to].
@@ -27,6 +28,9 @@ class FleetVoyage {
   /// it to be drawn. Null = always drawn.
   final List<(Offset, double)>? radars;
 
+  /// Directional radar beams, which show a ship like the circles do.
+  final List<RadarCone> cones;
+
   /// This player's sonar beams: a ship lit by one is drawn with its power.
   final List<SonarBeam> sonars;
 
@@ -42,6 +46,7 @@ class FleetVoyage {
     required this.showRoute,
     this.navy,
     this.radars,
+    this.cones = const [],
     this.sonars = const [],
     this.mine = false,
   });
@@ -49,7 +54,9 @@ class FleetVoyage {
   /// True if a ship at [position] is drawn on a map [wrapWidth] wide.
   bool visibleAt(Offset position, double wrapWidth) {
     final circles = radars;
-    return circles == null || _inside(circles, position, wrapWidth);
+    return circles == null ||
+        _inside(circles, position, wrapWidth) ||
+        cones.any((cone) => coneContains(cone, position, wrapWidth));
   }
 
   bool heardAt(Offset position, double wrapWidth) =>
@@ -101,6 +108,7 @@ class FleetVoyage {
       other.showRoute == showRoute &&
       other.navy == navy &&
       listEquals(other.radars, radars) &&
+      listEquals(other.cones, cones) &&
       listEquals(other.sonars, sonars) &&
       other.mine == mine;
 

@@ -460,7 +460,11 @@ class _ProvinceDetailDialogState extends State<ProvinceDetailDialog> {
                   _LockedField(text: province.buildingLabel),
                   const SizedBox(height: ConqueraSpace.sm),
                   ActionRow(
-                    info: def?.effectLabelFor(_partnersFor(def), widget.provinceId) ?? '',
+                    info: def != null && def.sectorRadius > 0
+                        ? (province.direction == null
+                            ? 'Not aimed yet'
+                            : 'Facing ${GameRules.directionNames[province.direction! % 8].toLowerCase()}')
+                        : def?.effectLabelFor(_partnersFor(def), widget.provinceId) ?? '',
                     unaffordable: false,
                     button: SfxSilent(child: OutlinedButton(
                       onPressed:
@@ -1056,11 +1060,15 @@ enum _Category {
 
 _Category _categoryOf(BuildingDef b) => switch (b.id) {
       'watchtower' || 'radar' || 'high_altitude_radar' ||
-      'sonar' =>
+      'sonar' ||
+      'spy_networker' ||
+      'export_tracker' ||
+      'directional_radar' =>
         _Category.surveillance,
       'fortress' ||
       'wall' ||
-      'dome' =>
+      'dome' ||
+      'anti_espionage' =>
         _Category.defense,
       'treasury' || 'vault' => _Category.economy,
       'barracks' ||

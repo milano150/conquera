@@ -198,7 +198,7 @@ class _RateMapScreenState extends State<RateMapScreen>
 
   BuildingDef _resource = _resources.first;
   String? _selectedId;
-  bool _showNumbers = true;
+  bool _showNumbers = false;
 
   Size _viewport = Size.zero;
   double _minScale = 1;
@@ -575,20 +575,21 @@ class _RateMapScreenState extends State<RateMapScreen>
 
   /// Shows or hides the rate numbers on the map.
   Widget _numbersToggle() {
-    final color = _showNumbers ? _accent : _text;
-    return OutlinedButton.icon(
+    return OutlinedButton(
       onPressed: () => setState(() => _showNumbers = !_showNumbers),
       // Filled, so it stays readable on top of the map.
       style: OutlinedButton.styleFrom(
-        foregroundColor: color,
+        foregroundColor: _text,
         backgroundColor: _panel,
-        side: BorderSide(color: color),
+        side: const BorderSide(color: _text),
+        minimumSize: const Size(40, 36),
+        padding: EdgeInsets.zero,
       ),
-      icon: Icon(
+      child: Icon(
         _showNumbers ? Icons.visibility : Icons.visibility_off,
-        size: 16,
+        size: 18,
+        semanticLabel: _showNumbers ? 'Hide numbers' : 'Show numbers',
       ),
-      label: const Text('Numbers'),
     );
   }
 

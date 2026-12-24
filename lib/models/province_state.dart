@@ -101,6 +101,22 @@ class ProvinceState {
   /// Gold per second from a port's trade link or a chokepoint's tolls.
   final double tradeIncome;
 
+  /// Spy networker: where its spy is (or is heading), when it arrives, and
+  /// whether it was caught.
+  final String? spyTo;
+  final DateTime? spyArriveAt;
+  final bool spyCaught;
+
+  /// Until then this territory's spy networker can't send a spy.
+  final DateTime? spyReadyAt;
+
+  /// Which way a directional radar here looks (see GameRules.directionNames).
+  /// Null = not aimed yet.
+  final int? direction;
+
+  /// Until then this territory's directional radar can't be turned.
+  final DateTime? turnReadyAt;
+
   const ProvinceState({
     required this.id,
     required this.ownerId,
@@ -113,6 +129,12 @@ class ProvinceState {
     this.fleet,
     this.portTo,
     this.portReadyAt,
+    this.spyTo,
+    this.spyArriveAt,
+    this.spyCaught = false,
+    this.spyReadyAt,
+    this.direction,
+    this.turnReadyAt,
     this.trades = 0,
     this.taxes = const {},
     this.gateClosed = false,
@@ -129,6 +151,11 @@ class ProvinceState {
     // Settings left by a previous owner are ignored.
     final gate = type == 'chokepoint' &&
             (building as Map)['by'] == data['ownerId']
+        ? building
+        : const {};
+    // A spy sent by a previous owner is ignored.
+    final spy = type == GameRules.spyNetworker.id &&
+            (building as Map)['spyBy'] == data['ownerId']
         ? building
         : const {};
     final updated = data['troopsUpdatedAt'];
@@ -160,6 +187,18 @@ class ProvinceState {
               0
           : 0,
       portReadyAt: (data['portReadyAt'] as Timestamp?)?.toDate(),
+      direction: type == GameRules.directionalRadar.id
+          ? ((building as Map)['dir'] as num?)?.toInt()
+          : null,
+      turnReadyAt: data['dirReadyBy'] == data['ownerId']
+          ? (data['dirReadyAt'] as Timestamp?)?.toDate()
+          : null,
+      spyTo: spy['spyTo'] as String?,
+      spyArriveAt: (spy['spyArriveAt'] as Timestamp?)?.toDate(),
+      spyCaught: spy['spyCaught'] == true,
+      spyReadyAt: data['spyReadyBy'] == data['ownerId']
+          ? (data['spyReadyAt'] as Timestamp?)?.toDate()
+          : null,
       trades: building is Map ? (building['trades'] as num?)?.toInt() ?? 0 : 0,
     );
   }

@@ -22,6 +22,7 @@ import '../models/player_state.dart';
 import '../models/province.dart';
 import '../models/province_state.dart';
 import '../painters/insurgency_mask_painter.dart';
+import '../painters/insurgent_mark_painter.dart';
 import '../painters/map_painter.dart';
 import '../screens/insurgency_screen.dart';
 import '../screens/how_to_play_screen.dart';
@@ -42,6 +43,10 @@ import '../widgets/insurgency_panel.dart';
 import '../widgets/map_viewport.dart';
 import '../widgets/navy_menu.dart';
 import '../widgets/port_menu.dart';
+import '../widgets/spy_menu.dart';
+import '../widgets/export_menu.dart';
+import '../widgets/radar_menu.dart';
+import '../services/spy_service.dart';
 import '../widgets/choke_menu.dart';
 import '../config/chokepoints.dart';
 import '../services/port_service.dart';
@@ -382,6 +387,8 @@ class _MapScreenState extends State<MapScreen>
     reverseDuration: const Duration(milliseconds: 350),
   );
   List<(Offset, double)> _outCircles = const [];
+  List<RadarCone> _radarCones = const [];
+  List<RadarCone> _outCones = const [];
   Color? _outEdge;
 
   /// The silo (province id) the player is aiming from; null = not aiming.
@@ -407,6 +414,11 @@ class _MapScreenState extends State<MapScreen>
 
   /// Redraws when a fleet arrives or gets home (nothing is written then).
   Timer? _fleetTimer;
+
+  // Spy networkers.
+  final SpyService _spies = SpyService();
+  Timer? _spyTimer;
+  final Set<String> _catching = {};
   String _fleetPhases = '';
   final Map<String, Offset> _waterSpots = {};
 
@@ -533,6 +545,8 @@ class _MapScreenState extends State<MapScreen>
     _controller.loadMap(widget.assetPath);
     _fleetTimer =
         Timer.periodic(const Duration(seconds: 1), (_) => _tickFleets());
+    _spyTimer =
+        Timer.periodic(const Duration(seconds: 1), (_) => _tickSpies());
 
     _provincesSub = _firestore
         .watchProvinces(gameId: widget.gameId)
@@ -588,6 +602,7 @@ class _MapScreenState extends State<MapScreen>
     _players.removeListener(_onPlayersChanged);
     _maskCtl.dispose();
     _fleetTimer?.cancel();
+    _spyTimer?.cancel();
     _fleetAnim.dispose();
     _portFlow.dispose();
     _routeFlow.dispose();
@@ -1214,21 +1229,109 @@ class _MapScreenState extends State<MapScreen>
     return out;
   }
 
+  /// The beams of the player's directional radars.
+  List<RadarCone> _myCones() {
+    final width = _controller.mapSize.width;
+    final out = <RadarCone>[];
+    _provinceStates.value.forEach((id, s) {
+      if (s.ownerId != _uid) return;
+      final fraction = GameRules.sectorRadiusOf(s.buildingType);
+      final direction = s.direction;
+      if (fraction <= 0 || direction == null) return;
+      final province = _controller.provinceById(id);
+      // Direction 0 is north, which is -90 degrees on screen.
+      if (province != null) {
+        out.add((
+          province.anchor,
+          fraction * width,
+          -pi / 2 + direction * pi / 4,
+        ));
+      }
+    });
+    return out;
+  }
+
+  /// Centre and radius of each of the player's anti espionage buildings.
+  List<(Offset, double)> _myGuards() {
+    final width = _controller.mapSize.width;
+    final out = <(Offset, double)>[];
+    _provinceStates.value.forEach((id, s) {
+      if (s.ownerId != _uid) return;
+      final fraction = GameRules.guardRadiusOf(s.buildingType);
+      if (fraction <= 0) return;
+      final province = _controller.provinceById(id);
+      if (province != null) out.add((province.anchor, fraction * width));
+    });
+    return out;
+  }
+
+  /// Territories inside the player's anti espionage range where somebody is
+  /// hiding as an insurgent.
+  Set<String> _spottedInsurgencies() {
+    final guards = _myGuards();
+    if (guards.isEmpty) return const {};
+    final width = _controller.mapSize.width;
+    final out = <String>{};
+    for (final player in _players.value.values) {
+      final id = player.insurgentIn;
+      if (id == null || player.uid == _uid) continue;
+      final anchor = _controller.provinceById(id)?.anchor;
+      if (anchor != null &&
+          guards.any((g) => SpyService.inCircle(anchor, g.$1, g.$2, width))) {
+        out.add(id);
+      }
+    }
+    return out;
+  }
+
+  bool _isGuarded(String id) => SpyService.isGuarded(
+        id,
+        _provinceStates.value,
+        anchorOf: (p) => _controller.provinceById(p)?.anchor,
+        mapWidth: _controller.mapSize.width,
+      );
+
+  /// Records the player's spies that have walked into anti espionage.
+  void _tickSpies() {
+    if (!mounted || !_provincesLoaded || !_controller.isLoaded) return;
+    final now = ServerClock.now();
+    for (final s in _provinceStates.value.values) {
+      final target = s.spyTo;
+      final arrive = s.spyArriveAt;
+      if (s.ownerId != _uid || target == null || s.spyCaught) continue;
+      if (arrive == null || now.isBefore(arrive)) continue;
+      if (!_isGuarded(target) || !_catching.add(s.id)) continue;
+      _spies
+          .markCaught(
+              gameId: widget.gameId,
+              uid: _uid,
+              baseId: s.id,
+              targetId: target)
+          .then((_) {
+        if (mounted) _toast('Your spy was caught.');
+      }).catchError((Object e) {
+        debugPrint('Spy caught write failed: $e');
+      }).whenComplete(() => _catching.remove(s.id));
+    }
+  }
+
   /// Like [_canSee], but mines are invisible to radars and watchtowers: only
   /// their owner sees the building.
-  bool _canSeeBuilding(String id, [List<(Offset, double)>? radars]) {
+  bool _canSeeBuilding(String id,
+      [List<(Offset, double)>? radars, List<RadarCone>? cones]) {
     final s = _provinceStates.value[id];
     if (s == null) return false;
     if (s.ownerId == _uid) return true;
     if (_inZone(id)) return true; // an insurgent sees their whole zone
     if (GameRules.hiddenFromScouting(s.buildingType)) return false;
-    return _canSee(id, radars);
+    return _canSee(id, radars, cones);
   }
 
   /// Fog of war: you see your own provinces, every province that borders
   /// one of your watchtowers, and every province whose icon lies inside one
   /// of your radars' range.
-  bool _canSee(String id, [List<(Offset, double)>? radars]) {
+  bool _canSee(String id,
+      [List<(Offset, double)>? radars, List<RadarCone>? cones]) {
     final states = _provinceStates.value;
     final s = states[id];
     if (s == null) return false;
@@ -1251,6 +1354,9 @@ class _MapScreenState extends State<MapScreen>
       final dy = province.anchor.dy - center.dy;
       if (dx * dx + dy * dy <= radius * radius) return true;
     }
+    for (final cone in cones ?? _myCones()) {
+      if (coneContains(cone, province.anchor, width)) return true;
+    }
     return false;
   }
 
@@ -1262,6 +1368,7 @@ class _MapScreenState extends State<MapScreen>
     List<(Offset, double)>? circles;
     Color? edge;
     var sonar = false;
+    var cones = const <RadarCone>[];
 
     final aimId = _missileSiloId;
     final aimProvince = aimId == null ? null : _controller.provinceById(aimId);
@@ -1274,8 +1381,15 @@ class _MapScreenState extends State<MapScreen>
     } else if (mine && GameRules.sonarRadiusOf(state!.buildingType) > 0) {
       circles = _mySonars();
       sonar = true;
-    } else if (mine && GameRules.revealRadiusOf(state!.buildingType) > 0) {
+    } else if (mine &&
+        (GameRules.revealRadiusOf(state!.buildingType) > 0 ||
+            GameRules.sectorRadiusOf(state!.buildingType) > 0)) {
       circles = _myRadars();
+      cones = _myCones();
+    } else if (mine && GameRules.guardRadiusOf(state!.buildingType) > 0) {
+      // A ring only: anti espionage doesn't light up the map.
+      circles = _myGuards();
+      edge = GameRules.spyColor;
     } else if (mine && GameRules.missileRadiusOf(state!.buildingType) > 0) {
       circles = [
         (
@@ -1301,10 +1415,13 @@ class _MapScreenState extends State<MapScreen>
         if (!mounted || !_radarOn) return;
         if (nextEdge == _radarEdge &&
             sonar == _radarSonar &&
-            listEquals(nextCircles, _radarCircles)) {
+            listEquals(nextCircles, _radarCircles) &&
+            listEquals(cones, _radarCones)) {
           return;
         }
         _outCircles = _radarCircles;
+        _outCones = _radarCones;
+        _radarCones = cones;
         _outEdge = _radarEdge;
         _outSonar = _radarSonar;
         _radarOutCtl.value = _radarCtl.value;
@@ -1321,6 +1438,7 @@ class _MapScreenState extends State<MapScreen>
 
     if (circles != null) {
       _radarCircles = circles;
+      _radarCones = cones;
       _radarEdge = edge;
       _radarSonar = sonar;
       _radarCtl.duration = Duration(milliseconds: sonar ? 2200 : 650);
@@ -1338,6 +1456,7 @@ class _MapScreenState extends State<MapScreen>
   List<MapBadge> _badges() {
     final badges = <MapBadge>[];
     final radars = _myRadars();
+    final cones = _myCones();
     _provinceStates.value.forEach((id, state) {
       final province = _controller.provinceById(id);
       if (province == null) return;
@@ -1362,8 +1481,8 @@ class _MapScreenState extends State<MapScreen>
 
       // Fog of war: only provinces you own or see with a radar show a
       // building and power.
-      if (!_canSee(id, radars)) return;
-      final icon = state.hasBuilding && _canSeeBuilding(id, radars)
+      if (!_canSee(id, radars, cones)) return;
+      final icon = state.hasBuilding && _canSeeBuilding(id, radars, cones)
           ? GameRules.buildingById(state.buildingType)?.icon
           : null;
       final power = (_frozenTroops.isEmpty
@@ -2323,6 +2442,48 @@ class _MapScreenState extends State<MapScreen>
       _openNavyMenu(province);
       return;
     }
+    if (state.buildingType == GameRules.spyNetworker.id) {
+      showDialog<void>(
+        context: context,
+        builder: (_) => SpyMenu(
+          gameId: widget.gameId,
+          uid: _uid,
+          baseId: province.id,
+          provinceNames: _provinceNames,
+          provinceStates: _provinceStates,
+          players: _players,
+          isGuarded: _isGuarded,
+        ),
+      );
+      return;
+    }
+    if (state.buildingType == GameRules.directionalRadar.id) {
+      showDialog<void>(
+        context: context,
+        builder: (_) => RadarMenu(
+          gameId: widget.gameId,
+          uid: _uid,
+          baseId: province.id,
+          baseName: province.name,
+          provinceStates: _provinceStates,
+        ),
+      );
+      return;
+    }
+    if (state.buildingType == GameRules.exportTracker.id) {
+      showDialog<void>(
+        context: context,
+        builder: (_) => ExportMenu(
+          uid: _uid,
+          baseId: province.id,
+          baseName: province.name,
+          neighborIds: _controller.neighborsOf(province.id),
+          provinceStates: _provinceStates,
+          players: _players,
+        ),
+      );
+      return;
+    }
     if (GameRules.missileRadiusOf(state.buildingType) <= 0) return;
 
     final readyAt = state.missileReadyAt;
@@ -2810,6 +2971,7 @@ class _MapScreenState extends State<MapScreen>
     final selectedId = _controller.selectedProvince?.id;
     final voyages = <FleetVoyage>[];
     final radars = _myRadars();
+    final cones = _myCones();
     final sonars = _beamsFor(_mySonars());
     final perTarget = <String, int>{};
     for (final s in _provinceStates.value.values) {
@@ -2822,8 +2984,11 @@ class _MapScreenState extends State<MapScreen>
       // (your own territory always counts). Otherwise only inside your radar.
       final mine = s.ownerId == _uid;
       final stationed = fleet.isStationed(now);
-      final seen = mine || (stationed && _canSee(target.id, radars));
-      if (!seen && radars.isEmpty && sonars.isEmpty) continue;
+      final seen =
+          mine || (stationed && _canSee(target.id, radars, cones));
+      if (!seen && radars.isEmpty && cones.isEmpty && sonars.isEmpty) {
+        continue;
+      }
       final found = _routeOf(base, target);
       if (found == null) continue; // still being worked out
       // No sea route (a fleet sent before this rule): sail straight.
@@ -2853,6 +3018,7 @@ class _MapScreenState extends State<MapScreen>
         showRoute: mine && s.id == selectedId && !stationed,
         navy: s.navy.floor(),
         radars: seen ? null : radars,
+        cones: cones,
         sonars: sonars,
         mine: mine,
       ));
@@ -3543,6 +3709,7 @@ class _MapScreenState extends State<MapScreen>
                                             // The overlay shrinking out.
                                             painter: RadarPainter(
                                               circles: _outCircles,
+                                              cones: _outCones,
                                               edgeColor: _outEdge,
                                               beams: _outSonar
                                                   ? _beamsFor(_outCircles)
@@ -3557,6 +3724,7 @@ class _MapScreenState extends State<MapScreen>
                                             // The overlay growing in.
                                             foregroundPainter: RadarPainter(
                                               circles: _radarCircles,
+                                              cones: _radarCones,
                                               edgeColor: _radarEdge,
                                               beams: _radarSonar
                                                   ? _beamsFor(_radarCircles)
@@ -3635,6 +3803,24 @@ class _MapScreenState extends State<MapScreen>
                                             iconSize: _iconPxAtMinZoom / baseScale,
                                             powerSize:
                                                 _powerPxAtPowerZoom / powerMinScale,
+                                            wrapWidth: mapSize.width,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                    IgnorePointer(
+                                      child: RepaintBoundary(
+                                        child: CustomPaint(
+                                          size: sceneSize,
+                                          painter: InsurgentMarkPainter(
+                                            anchors: [
+                                              for (final id
+                                                  in _spottedInsurgencies())
+                                                _controller
+                                                    .provinceById(id)!
+                                                    .anchor,
+                                            ],
+                                            size: _iconPxAtMinZoom / baseScale,
                                             wrapWidth: mapSize.width,
                                           ),
                                         ),
@@ -3804,6 +3990,8 @@ class _MapScreenState extends State<MapScreen>
                                     ? () => setState(() => _panelHidden = true)
                                     : _controller.clearSelection,
                                 onOpenDetails: () => _openDetails(selected),
+                                insurgency: _spottedInsurgencies()
+                                    .contains(selected.id),
                                 isEnemy: isEnemy,
                                 isUnclaimed: isUnclaimed,
                                 canAttack: canAttack,
@@ -3834,12 +4022,24 @@ class _MapScreenState extends State<MapScreen>
                                     : selectedState?.buildingType ==
                                             'chokepoint'
                                         ? GameRules.gateColor
+                                        : selectedState?.buildingType ==
+                                                'spy_networker'
+                                            ? GameRules.spyColor
+                                        : selectedState?.buildingType ==
+                                                'export_tracker'
+                                            ? GameRules.exportColor
+                                        : selectedState?.buildingType ==
+                                                'directional_radar'
+                                            ? ConqueraColors.accent
                                         : selectedState?.isNavalBase == true
                                         ? GameRules.navyColor
                                         : ConqueraColors.danger,
                                 useReadyAt: selectedState?.isNavalBase == true
                                     ? null
-                                    : selectedState?.missileReadyAt,
+                                    : selectedState?.buildingType ==
+                                            'directional_radar'
+                                        ? selectedState?.turnReadyAt
+                                        : selectedState?.missileReadyAt,
                                 useCost: GameRules.missileRadiusOf(
                                           selectedState?.buildingType ?? '',
                                         ) >
@@ -3849,7 +4049,13 @@ class _MapScreenState extends State<MapScreen>
                                 useEnabled: selectedState?.isNavalBase == true ||
                                         selectedState?.buildingType == 'port' ||
                                         selectedState?.buildingType ==
-                                            'chokepoint'
+                                            'chokepoint' ||
+                                        selectedState?.buildingType ==
+                                            'spy_networker' ||
+                                        selectedState?.buildingType ==
+                                            'export_tracker' ||
+                                        selectedState?.buildingType ==
+                                            'directional_radar'
                                     ? true
                                     : (_players.value[_uid]
                                                 ?.goldAt(ServerClock.now()) ??
