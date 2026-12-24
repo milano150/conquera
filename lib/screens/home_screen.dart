@@ -7,6 +7,7 @@ import '../config/recent_worlds.dart';
 import '../services/firestore_service.dart';
 import '../services/world_entry.dart';
 import '../theme/conquera_theme.dart';
+import '../widgets/account_button.dart';
 import '../widgets/beta_login_dialog.dart';
 import 'worlds_screen.dart';
 
@@ -27,7 +28,7 @@ class HomeScreen extends StatefulWidget {
   });
 
   /// Shown under BETA.
-  static const String version = '1.1';
+  static const String version = '1.2';
 
   static final Uri _creatorUrl = Uri.parse('https://github.com/milano150');
 
@@ -201,6 +202,8 @@ class _HomeScreenState extends State<HomeScreen>
                           ),
                           child: const Text('Play'),
                         ),
+                        const SizedBox(height: ConqueraSpace.sm),
+                        const AccountButton(),
                         const SizedBox(height: ConqueraSpace.sm),
                         TextButton(
                           onPressed: () => showDialog<void>(

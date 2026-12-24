@@ -12,7 +12,20 @@
           "package_name": "com.example.conquera"
         }
       },
-      "oauth_client": [],
+      "oauth_client": [
+        {
+          "client_id": "28801310453-6l6k74b4eic2jebbc7q47sq5mapndj30.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.example.conquera",
+            "certificate_hash": "73a7872d759bbd8631108bcc449f0e3e406e0874"
+          }
+        },
+        {
+          "client_id": "28801310453-n4vselt225ppn42icvj1ao32qaggupq5.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
       "api_key": [
         {
           "current_key": "AIzaSyCEaBDkLBdYRH1l_7Zq_PNh6nqP26nXz44"
@@ -20,7 +33,19 @@
       ],
       "services": {
         "appinvite_service": {
-          "other_platform_oauth_client": []
+          "other_platform_oauth_client": [
+            {
+              "client_id": "28801310453-n4vselt225ppn42icvj1ao32qaggupq5.apps.googleusercontent.com",
+              "client_type": 3
+            },
+            {
+              "client_id": "28801310453-crj22cmun50o96mnkqc1hp5839u7o4iu.apps.googleusercontent.com",
+              "client_type": 2,
+              "ios_info": {
+                "bundle_id": "com.example.conquera"
+              }
+            }
+          ]
         }
       }
     }

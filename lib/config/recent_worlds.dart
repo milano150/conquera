@@ -8,7 +8,7 @@ class RecentWorlds {
   const RecentWorlds._();
 
   static const String _key = 'recent_worlds';
-  static const int _max = 20;
+  static const int _max = 100;
 
   /// Bumped whenever the list changes, so the Play screen can refresh itself
   /// when the player comes back (also from a world that hasn't started yet).
@@ -32,6 +32,13 @@ class RecentWorlds {
       ..remove(id)
       ..insert(0, id);
     await prefs.setStringList(_key, list.take(_max).toList());
+    changes.value++;
+  }
+
+  /// Overwrites the whole list (account sync and sign-out).
+  static Future<void> replace(List<String> ids) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList(_key, ids.take(_max).toList());
     changes.value++;
   }
 
