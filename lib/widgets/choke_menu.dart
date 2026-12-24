@@ -6,6 +6,7 @@ import '../models/player_state.dart';
 import '../models/province_state.dart';
 import '../services/port_service.dart';
 import '../theme/conquera_theme.dart';
+import 'province_detail_dialog.dart' show GameThumb;
 
 class ChokeMenu extends StatefulWidget {
   final String gameId;
@@ -52,7 +53,7 @@ class _ChokeMenuState extends State<ChokeMenu> {
     if (mounted) setState(_drag.clear);
   }
 
-  static final _radius = BorderRadius.circular(12);
+  static final _radius = BorderRadius.circular(6);
 
   String _owner(String id, Map<String, ProvinceState> states) =>
       widget.players.value[states[id]?.ownerId]?.displayName ?? 'Unknown';
@@ -62,8 +63,9 @@ class _ChokeMenuState extends State<ChokeMenu> {
   Widget _card(Widget child, [Color? color]) => Container(
         padding: const EdgeInsets.all(ConqueraSpace.md),
         decoration: BoxDecoration(
+          color: Colors.white.withAlpha(130),
           borderRadius: _radius,
-          border: Border.all(color: color ?? ConqueraColors.divider),
+          border: Border.all(color: ConqueraColors.divider),
         ),
         child: child,
       );
@@ -115,18 +117,11 @@ class _ChokeMenuState extends State<ChokeMenu> {
       ),
       for (final port in links) _link(gate, port, states),
       const SizedBox(height: ConqueraSpace.md),
-      SizedBox(
-        height: 46,
-        child: OutlinedButton.icon(
-          onPressed: () => _save(gate, closed: !shut),
-          icon: Icon(shut ? Icons.lock_open : Icons.block, size: 18),
-          label: Text(shut ? 'Reopen' : 'Close'),
-          style: OutlinedButton.styleFrom(
-            foregroundColor: action,
-            side: BorderSide(color: action),
-            shape: RoundedRectangleBorder(borderRadius: _radius),
-          ),
-        ),
+      OutlinedButton.icon(
+        onPressed: () => _save(gate, closed: !shut),
+        icon: Icon(shut ? Icons.lock_open : Icons.block, size: 16),
+        label: Text(shut ? 'Reopen' : 'Close'),
+        style: OutlinedButton.styleFrom(side: BorderSide(color: action)),
       ),
       if (_error != null) ...[
         const SizedBox(height: ConqueraSpace.sm),
@@ -170,14 +165,25 @@ class _ChokeMenuState extends State<ChokeMenu> {
             Row(
               children: [
                 Expanded(
-                  child: Slider(
-                    value: tax.toDouble(),
-                    max: GameRules.maxTaxPercent.toDouble(),
-                    divisions: GameRules.maxTaxPercent ~/ 5,
-                    activeColor: GameRules.gateColor,
-                    onChanged: (v) => setState(() => _drag[key] = v.round()),
-                    onChangeEnd: (v) =>
-                        _save(gate, taxes: {...gate.taxes, key: v.round()}),
+                  child: SliderTheme(
+                    data: SliderTheme.of(context).copyWith(
+                      trackHeight: 8,
+                      activeTrackColor: ConqueraColors.ink,
+                      inactiveTrackColor:
+                          ConqueraColors.divider.withAlpha(110),
+                      overlayColor: ConqueraColors.ink.withAlpha(36),
+                      tickMarkShape: SliderTickMarkShape.noTickMark,
+                      thumbShape: GameThumb(color: ConqueraColors.ink),
+                    ),
+                    child: Slider(
+                      value: tax.toDouble(),
+                      max: GameRules.maxTaxPercent.toDouble(),
+                      divisions: GameRules.maxTaxPercent ~/ 5,
+                      onChanged: (v) =>
+                          setState(() => _drag[key] = v.round()),
+                      onChangeEnd: (v) => _save(gate,
+                          taxes: {...gate.taxes, key: v.round()}),
+                    ),
                   ),
                 ),
                 SizedBox(
@@ -200,11 +206,11 @@ class _ChokeMenuState extends State<ChokeMenu> {
       surfaceTintColor: Colors.transparent,
       insetPadding: const EdgeInsets.all(ConqueraSpace.md),
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(8),
         side: BorderSide(color: ConqueraColors.divider),
       ),
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 400),
+        constraints: const BoxConstraints(maxWidth: 420),
         child: SingleChildScrollView(
           padding: const EdgeInsets.all(ConqueraSpace.md),
           child: ListenableBuilder(
@@ -226,12 +232,14 @@ class _ChokeMenuState extends State<ChokeMenu> {
                     ),
                     IconButton(
                       tooltip: 'Close',
-                      icon: const Icon(Icons.close),
+                      icon: const Icon(Icons.close, size: 20),
+                      color: ConqueraColors.muted,
+                      visualDensity: VisualDensity.compact,
                       onPressed: () => Navigator.of(context).pop(),
                     ),
                   ],
                 ),
-                const SizedBox(height: ConqueraSpace.sm),
+                Divider(height: ConqueraSpace.lg, color: ConqueraColors.divider),
                 ..._content(widget.provinceStates.value),
               ],
             ),

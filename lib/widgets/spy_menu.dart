@@ -95,13 +95,14 @@ class _SpyMenuState extends State<SpyMenu> {
     return '${s}s';
   }
 
-  static final _radius = BorderRadius.circular(12);
+  static final _radius = BorderRadius.circular(6);
 
   Widget _card(Widget child, [Color? color]) => Container(
         padding: const EdgeInsets.all(ConqueraSpace.md),
         decoration: BoxDecoration(
+          color: Colors.white.withAlpha(130),
           borderRadius: _radius,
-          border: Border.all(color: color ?? ConqueraColors.divider),
+          border: Border.all(color: ConqueraColors.divider),
         ),
         child: child,
       );
@@ -127,19 +128,14 @@ class _SpyMenuState extends State<SpyMenu> {
       );
 
   Widget _button(String text, IconData icon, Color color, VoidCallback? tap) =>
-      SizedBox(
-        height: 46,
-        child: OutlinedButton.icon(
-          onPressed: _busy ? null : tap,
-          icon: Icon(icon, size: 18),
-          label: Text(text),
-          style: OutlinedButton.styleFrom(
-            foregroundColor: color,
-            side: BorderSide(
-                color: tap == null ? ConqueraColors.divider : color),
-            shape: RoundedRectangleBorder(borderRadius: _radius),
-          ),
-        ),
+      OutlinedButton.icon(
+        onPressed: _busy ? null : tap,
+        icon: Icon(icon, size: 16),
+        label: Text(text, overflow: TextOverflow.ellipsis),
+        // Shared hollow button; only destructive actions change the outline.
+        style: color == ConqueraColors.danger
+            ? OutlinedButton.styleFrom(side: BorderSide(color: color))
+            : null,
       );
 
   Widget _fact(String label, String value) => Padding(
@@ -281,6 +277,8 @@ class _SpyMenuState extends State<SpyMenu> {
         decoration: InputDecoration(
           hintText: 'Search territory or player',
           hintStyle: ConqueraText.label,
+          filled: true,
+          fillColor: Colors.white.withAlpha(170),
           prefixIcon: Icon(Icons.search, color: ConqueraColors.muted),
           enabledBorder: border(ConqueraColors.divider),
           focusedBorder: border(ConqueraColors.ink),
@@ -304,7 +302,7 @@ class _SpyMenuState extends State<SpyMenu> {
                   borderRadius: _radius,
                   border: Border.all(
                     color:
-                        selected ? GameRules.spyColor : Colors.transparent,
+                        selected ? ConqueraColors.ink : Colors.transparent,
                   ),
                 ),
                 child: Row(
@@ -357,11 +355,11 @@ class _SpyMenuState extends State<SpyMenu> {
       surfaceTintColor: Colors.transparent,
       insetPadding: const EdgeInsets.all(ConqueraSpace.md),
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(8),
         side: BorderSide(color: ConqueraColors.divider),
       ),
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 400),
+        constraints: const BoxConstraints(maxWidth: 420),
         child: SingleChildScrollView(
           padding: const EdgeInsets.all(ConqueraSpace.md),
           child: ListenableBuilder(
@@ -383,12 +381,14 @@ class _SpyMenuState extends State<SpyMenu> {
                     ),
                     IconButton(
                       tooltip: 'Close',
-                      icon: const Icon(Icons.close),
+                      icon: const Icon(Icons.close, size: 20),
+                      color: ConqueraColors.muted,
+                      visualDensity: VisualDensity.compact,
                       onPressed: () => Navigator.of(context).pop(),
                     ),
                   ],
                 ),
-                const SizedBox(height: ConqueraSpace.sm),
+                Divider(height: ConqueraSpace.lg, color: ConqueraColors.divider),
                 ..._content(),
                 if (_error != null) ...[
                   const SizedBox(height: ConqueraSpace.sm),

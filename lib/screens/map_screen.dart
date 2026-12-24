@@ -5,6 +5,8 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'loading_screen.dart';
+import '../widgets/light_screens_observer.dart';
 import '../config/world_maps.dart';
 
 import '../services/sfx.dart';
@@ -108,7 +110,7 @@ class MapScreen extends StatefulWidget {
 }
 
 class _MapScreenState extends State<MapScreen>
-    with TickerProviderStateMixin {
+    with TickerProviderStateMixin, WidgetsBindingObserver {
   final MapController _controller = MapController();
   final MapCameraController _transform = MapCameraController();
 
@@ -553,9 +555,34 @@ class _MapScreenState extends State<MapScreen>
     if (mounted) setState(() {});
   }
 
+  /// True once the app has been in the background.
+  bool _wasAway = false;
+
+  /// Coming back from the background reloads the world behind the loading
+  /// screen, so the player never watches a stale map catch up.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.paused) {
+      _wasAway = true;
+    } else if (state == AppLifecycleState.resumed && _wasAway && mounted) {
+      _wasAway = false;
+      Navigator.of(context).pushAndRemoveUntil(
+        PageRouteBuilder<void>(
+          settings: const RouteSettings(name: kLightRouteName),
+          transitionDuration: Duration.zero,
+          pageBuilder: (_, __, ___) =>
+              LoadingScreen(gameId: widget.gameId, validate: true),
+        ),
+        (route) => route.isFirst,
+      );
+    }
+  }
+
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _awaitReady();
     _loadLogSeen();
     _notifs.start();
@@ -620,6 +647,7 @@ class _MapScreenState extends State<MapScreen>
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _players.removeListener(_onPlayersChanged);
     _maskCtl.dispose();
     _fleetTimer?.cancel();

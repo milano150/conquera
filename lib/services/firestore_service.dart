@@ -62,6 +62,15 @@ class FirestoreService {
 
   /// Live ownership/state of every province that has a document, keyed by
   /// province id. Provinces missing from the map are neutral.
+  /// Refreshes the local cache of provinces and players from the server.
+  Future<void> syncWorld({required String gameId}) async {
+    const server = GetOptions(source: Source.server);
+    await Future.wait([
+      _provincesRef(gameId).get(server),
+      _gameRef(gameId).collection('players').get(server),
+    ]);
+  }
+
   Stream<Map<String, ProvinceState>> watchProvinces({required String gameId}) {
     return _provincesRef(gameId).snapshots().map(
           (snap) => {

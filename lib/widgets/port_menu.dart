@@ -75,31 +75,27 @@ class _PortMenuState extends State<PortMenu> {
   String _owner(ProvinceState s) =>
       widget.players.value[s.ownerId]?.displayName ?? 'Unknown';
 
-  static final _radius = BorderRadius.circular(12);
+  static final _radius = BorderRadius.circular(6);
 
   Widget _card(Widget child, [Color? color]) => Container(
         padding: const EdgeInsets.all(ConqueraSpace.md),
         decoration: BoxDecoration(
+          color: Colors.white.withAlpha(130),
           borderRadius: _radius,
-          border: Border.all(color: color ?? ConqueraColors.divider),
+          border: Border.all(color: ConqueraColors.divider),
         ),
         child: child,
       );
 
   Widget _button(String text, IconData icon, Color color, VoidCallback? tap) =>
-      SizedBox(
-        height: 46,
-        child: OutlinedButton.icon(
-          onPressed: _busy ? null : tap,
-          icon: Icon(icon, size: 18),
-          label: Text(text),
-          style: OutlinedButton.styleFrom(
-            foregroundColor: color,
-            side: BorderSide(
-                color: tap == null ? ConqueraColors.divider : color),
-            shape: RoundedRectangleBorder(borderRadius: _radius),
-          ),
-        ),
+      OutlinedButton.icon(
+        onPressed: _busy ? null : tap,
+        icon: Icon(icon, size: 16),
+        label: Text(text, overflow: TextOverflow.ellipsis),
+        // Shared hollow button; only destructive actions change the outline.
+        style: color == ConqueraColors.danger
+            ? OutlinedButton.styleFrom(side: BorderSide(color: color))
+            : null,
       );
 
   /// Icon, two lines of text and an optional figure on the right.
@@ -202,6 +198,8 @@ class _PortMenuState extends State<PortMenu> {
           hint: Text('Choose a port', style: ConqueraText.label),
           decoration: InputDecoration(
             prefixIcon: const Icon(Icons.warehouse),
+            filled: true,
+            fillColor: Colors.white.withAlpha(170),
             border: OutlineInputBorder(borderRadius: _radius),
             enabledBorder: OutlineInputBorder(
               borderRadius: _radius,
@@ -354,11 +352,11 @@ class _PortMenuState extends State<PortMenu> {
       surfaceTintColor: Colors.transparent,
       insetPadding: const EdgeInsets.all(ConqueraSpace.md),
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(8),
         side: BorderSide(color: ConqueraColors.divider),
       ),
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 400),
+        constraints: const BoxConstraints(maxWidth: 420),
         child: SingleChildScrollView(
           padding: const EdgeInsets.all(ConqueraSpace.md),
           child: ListenableBuilder(
@@ -380,12 +378,14 @@ class _PortMenuState extends State<PortMenu> {
                     ),
                     IconButton(
                       tooltip: 'Close',
-                      icon: const Icon(Icons.close),
+                      icon: const Icon(Icons.close, size: 20),
+                      color: ConqueraColors.muted,
+                      visualDensity: VisualDensity.compact,
                       onPressed: () => Navigator.of(context).pop(),
                     ),
                   ],
                 ),
-                const SizedBox(height: ConqueraSpace.sm),
+                Divider(height: ConqueraSpace.lg, color: ConqueraColors.divider),
                 ..._content(widget.provinceStates.value),
               ],
             ),

@@ -76,11 +76,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
             Container(
               padding: const EdgeInsets.symmetric(
                 horizontal: ConqueraSpace.md,
-                vertical: ConqueraSpace.xs,
+                vertical: ConqueraSpace.sm + 4,
               ),
               decoration: BoxDecoration(
                 color: ConqueraColors.surface,
-                borderRadius: BorderRadius.circular(18),
+                borderRadius: BorderRadius.circular(8),
                 border: Border.all(color: ConqueraColors.divider),
               ),
               child: Row(
@@ -88,11 +88,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   Expanded(
                     child: Text('Dark oceans', style: ConqueraText.value),
                   ),
-                  Switch(
-                    value: AppSettings.darkOceans,
-                    onChanged: _toggle,
-                    activeColor: ConqueraColors.accent,
-                  ),
+                  _GameToggle(value: AppSettings.darkOceans, onChanged: _toggle),
                 ],
               ),
             ),
@@ -100,11 +96,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
             Container(
               padding: const EdgeInsets.symmetric(
                 horizontal: ConqueraSpace.md,
-                vertical: ConqueraSpace.xs,
+                vertical: ConqueraSpace.sm + 4,
               ),
               decoration: BoxDecoration(
                 color: ConqueraColors.surface,
-                borderRadius: BorderRadius.circular(18),
+                borderRadius: BorderRadius.circular(8),
                 border: Border.all(color: ConqueraColors.divider),
               ),
               child: Row(
@@ -112,15 +108,62 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   Expanded(
                     child: Text('Sound effects', style: ConqueraText.value),
                   ),
-                  Switch(
-                    value: AppSettings.soundOn,
-                    onChanged: _toggleSound,
-                    activeColor: ConqueraColors.accent,
-                  ),
+                  _GameToggle(value: AppSettings.soundOn, onChanged: _toggleSound),
                 ],
               ),
             ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+/// On/off switch in the game's button style: thin outline, 6px corners.
+class _GameToggle extends StatelessWidget {
+  final bool value;
+  final ValueChanged<bool> onChanged;
+
+  const _GameToggle({required this.value, required this.onChanged});
+
+  @override
+  Widget build(BuildContext context) {
+    const time = Duration(milliseconds: 160);
+    return Semantics(
+      toggled: value,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () => onChanged(!value),
+        child: AnimatedContainer(
+          duration: time,
+          width: 64,
+          height: 30,
+          padding: const EdgeInsets.all(3),
+          decoration: BoxDecoration(
+            color: value ? ConqueraColors.ink : Colors.transparent,
+            borderRadius: BorderRadius.circular(6),
+            border: Border.all(color: ConqueraColors.ink),
+          ),
+          child: AnimatedAlign(
+            duration: time,
+            alignment: value ? Alignment.centerRight : Alignment.centerLeft,
+            child: Container(
+              width: 28,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: value ? ConqueraColors.onInk : ConqueraColors.ink,
+                borderRadius: BorderRadius.circular(3),
+              ),
+              child: Text(
+                value ? 'ON' : 'OFF',
+                style: ConqueraText.label.copyWith(
+                  fontSize: 10,
+                  fontWeight: FontWeight.w700,
+                  color: value ? ConqueraColors.ink : ConqueraColors.onInk,
+                ),
+              ),
+            ),
+          ),
         ),
       ),
     );

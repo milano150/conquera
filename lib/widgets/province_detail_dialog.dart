@@ -658,7 +658,7 @@ class AmountSlider extends StatelessWidget {
                     overlayShape:
                         const RoundSliderOverlayShape(overlayRadius: 20),
                     tickMarkShape: SliderTickMarkShape.noTickMark,
-                    thumbShape: _GameThumb(color: accent),
+                    thumbShape: GameThumb(color: accent),
                     trackShape: const RoundedRectSliderTrackShape(),
                   ),
                   child: Slider(
@@ -737,10 +737,10 @@ class _StepButton extends StatelessWidget {
 
 /// Round thumb: soft shadow, light fill, thick colored ring and a small
 /// colored core, so it reads like a game dial rather than a stock slider.
-class _GameThumb extends SliderComponentShape {
+class GameThumb extends SliderComponentShape {
   final Color color;
 
-  const _GameThumb({required this.color});
+  const GameThumb({required this.color});
 
   static const double _r = 11;
 

@@ -139,110 +139,73 @@ class _ProfileScreenState extends State<ProfileScreen> {
     final buildingTotal =
         buildingCounts.values.fold<int>(0, (s, n) => s + n);
 
+    final buildings = buildingCounts.entries.toList()
+      ..sort((a, b) => b.value.compareTo(a.value));
+    final maxTroops = mine.isEmpty ? 1.0 : mine.first.troops.toDouble();
+
     return Align(
       alignment: Alignment.topCenter,
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 520),
         child: ListView(
-          padding: const EdgeInsets.all(ConqueraSpace.md),
+          padding: const EdgeInsets.fromLTRB(ConqueraSpace.md,
+              ConqueraSpace.md, ConqueraSpace.md, ConqueraSpace.xl),
           children: [
-            _hero(me),
-            const SizedBox(height: ConqueraSpace.md),
-            Row(
-              children: [
-                Expanded(
-                  child: _tile(
-                    icon: Icons.public,
-                    label: 'TERRITORIES',
-                    value: '$land',
-                    sub: '${(share * 100).toStringAsFixed(share > 0 && share < 0.1 ? 1 : 0)}% of the world',
-                    accent: me.color,
+            _hero(me, gold, land, power, buildingTotal),
+            _section(
+              'WORLD SHARE',
+              trailing: Text('$land / $total', style: ConqueraText.label),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _thinBar(share, me.color),
+                  const SizedBox(height: 6),
+                  Text(
+                    '${(share * 100).toStringAsFixed(1)}% of the world',
+                    style: ConqueraText.label,
                   ),
-                ),
-                const SizedBox(width: ConqueraSpace.sm + 2),
-                Expanded(
-                  child: _tile(
-                    icon: Icons.shield_outlined,
-                    label: 'TOTAL POWER',
-                    value: _thousands(power),
-                    sub: land == 0
-                        ? 'No land'
-                        : '${_thousands(power / land)} avg per territory',
-                    accent: ConqueraColors.danger,
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: ConqueraSpace.sm + 2),
-            Row(
-              children: [
-                Expanded(
-                  child: _tile(
-                    icon: null,
-                    goldIcon: true,
-                    label: 'GOLD',
-                    value: _thousands(gold),
-                    sub: '${me.goldRate < 0 ? '-' : '+'}'
-                        '${_thousands(me.goldRate.abs() * 3600)} per hour',
-                    accent: ConqueraColors.brass,
-                  ),
-                ),
-                const SizedBox(width: ConqueraSpace.sm + 2),
-                Expanded(
-                  child: _tile(
-                    icon: Icons.apartment,
-                    label: 'BUILDINGS',
-                    value: '$buildingTotal',
-                    sub: land == 0
-                        ? 'None'
-                        : '${(buildingTotal / land * 100).round()}% of your land',
-                    accent: ConqueraColors.accent,
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: ConqueraSpace.md),
-            _card(
-              title: 'WORLD SHARE',
-              trailing: Text(
-                '$land / $total',
-                style: ConqueraText.label,
+                ],
               ),
-              child: _bar(share, me.color),
             ),
-            if (buildingCounts.isNotEmpty) ...[
-              const SizedBox(height: ConqueraSpace.sm + 2),
-              _card(
-                title: 'BUILDINGS',
-                child: Wrap(
-                  spacing: ConqueraSpace.sm,
-                  runSpacing: ConqueraSpace.sm,
-                  children: [
-                    for (final e in buildingCounts.entries)
-                      _chip(e.key.icon, e.key.name, e.value),
-                  ],
-                ),
-              ),
-            ],
-            if (mine.isNotEmpty) ...[
-              const SizedBox(height: ConqueraSpace.sm + 2),
-              _card(
-                title: 'TERRITORIES',
-                trailing: Text('${mine.length}', style: ConqueraText.label),
-                child: Column(
-                  children: [
-                    for (var i = 0; i < mine.length; i++)
-                      _territoryRow(
-                        i + 1,
-                        mine[i],
-                        me.color,
-                        last: i == mine.length - 1,
-                      ),
-                  ],
-                ),
-              ),
-            ],
-            const SizedBox(height: ConqueraSpace.lg),
+            _section(
+              'BUILDINGS',
+              trailing: Text('$buildingTotal', style: ConqueraText.label),
+              child: buildings.isEmpty
+                  ? Text('Nothing built yet.', style: ConqueraText.label)
+                  : Column(
+                      children: [
+                        for (final e in buildings)
+                          Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 6),
+                            child: Row(
+                              children: [
+                                Icon(e.key.icon,
+                                    size: 16, color: ConqueraColors.ink),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                    child: Text(e.key.name,
+                                        style: ConqueraText.value)),
+                                Text('${e.value}', style: _num),
+                              ],
+                            ),
+                          ),
+                      ],
+                    ),
+            ),
+            _section(
+              'TERRITORIES BY POWER',
+              trailing: Text('$land', style: ConqueraText.label),
+              child: mine.isEmpty
+                  ? Text('No territories yet.', style: ConqueraText.label)
+                  : Column(
+                      children: [
+                        for (var i = 0; i < mine.length; i++) ...[
+                          if (i > 0) const SizedBox(height: 14),
+                          _territoryRow(i + 1, mine[i], me.color, maxTroops),
+                        ],
+                      ],
+                    ),
+            ),
           ],
         ),
       ),
@@ -251,184 +214,137 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
   // --- Pieces --------------------------------------------------------------
 
-  Widget _hero(PlayerState me) {
-    final color = me.color;
-    final initial =
-        me.displayName.isEmpty ? '?' : me.displayName.characters.first.toUpperCase();
-    return _box(
-      padding: const EdgeInsets.symmetric(
-        horizontal: ConqueraSpace.md,
-        vertical: ConqueraSpace.lg,
-      ),
-      child: Column(
-        children: [
-          // Avatar: a rounded square in the player's color with a soft ring.
-          Container(
-            padding: const EdgeInsets.all(5),
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(28),
-              border: Border.all(color: color.withAlpha(90), width: 2),
-            ),
-            child: Container(
-              width: 88,
-              height: 88,
+  TextStyle get _num => ConqueraText.value.copyWith(
+        fontWeight: FontWeight.w600,
+        fontFeatures: const [FontFeature.tabularFigures()],
+      );
+
+  TextStyle get _caps => ConqueraText.label.copyWith(
+        fontSize: 11,
+        fontWeight: FontWeight.w600,
+        letterSpacing: 1.0,
+      );
+
+  Widget _section(String title, {Widget? trailing, required Widget child}) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const SizedBox(height: ConqueraSpace.lg),
+        Divider(height: 1, color: ConqueraColors.divider),
+        const SizedBox(height: ConqueraSpace.md),
+        Row(
+          children: [
+            Expanded(child: Text(title, style: _caps)),
+            if (trailing != null) trailing,
+          ],
+        ),
+        const SizedBox(height: 14),
+        child,
+      ],
+    );
+  }
+
+  Widget _hero(
+      PlayerState me, double gold, int land, double power, int buildings) {
+    final initial = me.displayName.isEmpty
+        ? '?'
+        : me.displayName.characters.first.toUpperCase();
+    Widget stat(String label, Widget value) => Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(label, style: ConqueraText.label.copyWith(fontSize: 10.5)),
+              const SizedBox(height: 3),
+              value,
+            ],
+          ),
+        );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Container(
+              width: 56,
+              height: 56,
               alignment: Alignment.center,
               decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(22),
-                gradient: LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: [
-                    Color.lerp(color, Colors.white, 0.18)!,
-                    Color.lerp(color, ConqueraColors.ink, 0.25)!,
-                  ],
-                ),
+                color: me.color,
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(color: ConqueraColors.ink),
               ),
-              child: Text(
-                initial,
-                style: ConqueraText.title.copyWith(
-                  fontSize: 42,
-                  color: Colors.white,
-                ),
+              child: Text(initial,
+                  style: ConqueraText.title
+                      .copyWith(fontSize: 30, color: Colors.white)),
+            ),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('COMMANDER', style: _caps),
+                  Text(me.displayName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: ConqueraText.title.copyWith(fontSize: 30)),
+                ],
               ),
             ),
-          ),
-          const SizedBox(height: ConqueraSpace.md),
-          Text(
-            me.displayName,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: ConqueraText.title.copyWith(fontSize: 26),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _tile({
-    required IconData? icon,
-    bool goldIcon = false,
-    required String label,
-    required String value,
-    required String sub,
-    required Color accent,
-  }) {
-    return _box(
-      padding: const EdgeInsets.all(14),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Container(
-                width: 28,
-                height: 28,
-                alignment: Alignment.center,
-                decoration: BoxDecoration(
-                  color: accent.withAlpha(30),
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: goldIcon
-                    ? const GoldIcon(size: 16)
-                    : Icon(icon, size: 17, color: accent),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: ConqueraText.label.copyWith(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w600,
-                    letterSpacing: 0.9,
+          ],
+        ),
+        const SizedBox(height: ConqueraSpace.lg),
+        Text('TOTAL POWER', style: _caps),
+        const SizedBox(height: 6),
+        Text(_thousands(power),
+            style: ConqueraText.figure.copyWith(fontSize: 46, height: 1.0)),
+        const SizedBox(height: ConqueraSpace.md),
+        Row(
+          children: [
+            stat('TERRITORIES', Text('$land', style: _num)),
+            stat('BUILDINGS', Text('$buildings', style: _num)),
+            stat(
+              'IN BANK',
+              Row(
+                children: [
+                  const GoldIcon(size: 14),
+                  const SizedBox(width: 5),
+                  Flexible(
+                    child: Text(_thousands(gold),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: _num),
                   ),
-                ),
+                ],
               ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          Text(
-            value,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: ConqueraText.figure.copyWith(fontSize: 30),
-          ),
-          const SizedBox(height: 2),
-          Text(sub, maxLines: 1, overflow: TextOverflow.ellipsis, style: ConqueraText.label),
-        ],
-      ),
-    );
-  }
-
-  Widget _card({
-    required String title,
-    Widget? trailing,
-    required Widget child,
-  }) {
-    return _box(
-      padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  title,
-                  style: ConqueraText.label.copyWith(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w600,
-                    letterSpacing: 1.0,
-                  ),
-                ),
+            ),
+            stat(
+              'PER HOUR',
+              Text(
+                '${me.goldRate < 0 ? '-' : '+'}'
+                '${_thousands(me.goldRate.abs() * 3600)}',
+                style: _num,
               ),
-              if (trailing != null) trailing,
-            ],
-          ),
-          const SizedBox(height: 12),
-          child,
-        ],
-      ),
+            ),
+          ],
+        ),
+      ],
     );
   }
 
-  Widget _box({required Widget child, EdgeInsets? padding}) {
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: ConqueraColors.surface,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: ConqueraColors.divider),
-      ),
-      child: Padding(
-        padding: padding ?? const EdgeInsets.all(14),
-        child: SizedBox(width: double.infinity, child: child),
-      ),
-    );
-  }
-
-  Widget _bar(double fraction, Color color) {
+  Widget _thinBar(double fraction, Color color) {
     return ClipRRect(
-      borderRadius: BorderRadius.circular(6),
+      borderRadius: BorderRadius.circular(3),
       child: SizedBox(
-        height: 10,
+        height: 5,
         child: Stack(
           children: [
             Positioned.fill(
-              child: ColoredBox(color: ConqueraColors.divider.withAlpha(140)),
-            ),
+                child: ColoredBox(
+                    color: ConqueraColors.divider.withAlpha(110))),
             FractionallySizedBox(
               widthFactor: fraction.clamp(0.0, 1.0).toDouble(),
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    colors: [
-                      color,
-                      Color.lerp(color, Colors.white, 0.3)!,
-                    ],
-                  ),
-                ),
-              ),
+              heightFactor: 1,
+              child: ColoredBox(color: color),
             ),
           ],
         ),
@@ -436,79 +352,33 @@ class _ProfileScreenState extends State<ProfileScreen> {
     );
   }
 
-  Widget _chip(IconData icon, String name, int count) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-      decoration: BoxDecoration(
-        color: ConqueraColors.land,
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: ConqueraColors.divider),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: 16, color: ConqueraColors.ink),
-          const SizedBox(width: 6),
-          Text(name, style: ConqueraText.value.copyWith(fontSize: 13)),
-          const SizedBox(width: 8),
-          Text(
-            '×$count',
-            style: ConqueraText.value.copyWith(
-              fontSize: 13,
-              fontWeight: FontWeight.w700,
-              color: ConqueraColors.muted,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _territoryRow(int n, ProvinceState p, Color color, {bool last = false}) {
+  Widget _territoryRow(int n, ProvinceState p, Color color, double max) {
     final def = p.hasBuilding ? GameRules.buildingById(p.buildingType) : null;
-    return Container(
-      padding: const EdgeInsets.symmetric(vertical: 10),
-      decoration: BoxDecoration(
-        border: last
-            ? null
-            : Border(bottom: BorderSide(color: ConqueraColors.divider)),
-      ),
-      child: Row(
-        children: [
-          SizedBox(
-            width: 22,
-            child: Text(
-              '$n',
-              style: ConqueraText.label.copyWith(fontWeight: FontWeight.w600),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            SizedBox(width: 26, child: Text('$n', style: ConqueraText.label)),
+            Expanded(
+              child: Text(widget.provinceNames[p.id] ?? p.id,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: ConqueraText.value),
             ),
-          ),
-          Container(
-            width: 8,
-            height: 8,
-            decoration: BoxDecoration(color: color, shape: BoxShape.circle),
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Text(
-              widget.provinceNames[p.id] ?? p.id,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: ConqueraText.value,
-            ),
-          ),
-          if (def != null) ...[
-            Icon(def.icon, size: 16, color: ConqueraColors.muted),
-            const SizedBox(width: 10),
+            if (def != null) ...[
+              Icon(def.icon, size: 16, color: ConqueraColors.muted),
+              const SizedBox(width: 10),
+            ],
+            Text(_thousands(p.troops), style: _num),
           ],
-          Text(
-            _thousands(p.troops),
-            style: ConqueraText.value.copyWith(
-              fontWeight: FontWeight.w600,
-              fontFeatures: const [FontFeature.tabularFigures()],
-            ),
-          ),
-        ],
-      ),
+        ),
+        const SizedBox(height: 5),
+        Padding(
+          padding: const EdgeInsets.only(left: 26),
+          child: _thinBar(max <= 0 ? 0 : p.troops / max, color),
+        ),
+      ],
     );
   }
 }

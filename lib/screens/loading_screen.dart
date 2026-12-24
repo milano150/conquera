@@ -1,7 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:firebase_auth/firebase_auth.dart';
 
+import '../config/dev_session.dart';
 import '../config/recent_worlds.dart';
 import '../config/saved_world.dart';
 import '../config/world_maps.dart';
@@ -83,7 +83,7 @@ class _LoadingScreenState extends State<LoadingScreen> {
     final id = widget.gameId;
     try {
       if (widget.validate) {
-        final uid = FirebaseAuth.instance.currentUser!.uid;
+        final uid = DevSession.uid;
         if (!await service.worldExists(id)) return false;
         if (!await service.playerExists(gameId: id, uid: uid)) return false;
         try {
@@ -91,6 +91,12 @@ class _LoadingScreenState extends State<LoadingScreen> {
         } catch (e) {
           debugPrint('Income reconcile failed: $e');
         }
+      }
+      // Pull the latest state from the server before the map is shown.
+      try {
+        await service.syncWorld(gameId: id).timeout(const Duration(seconds: 8));
+      } catch (e) {
+        debugPrint('World sync failed: $e'); // offline: use the cache
       }
       // First snapshots land in Firestore's local cache, so the map's own
       // listeners get data on their first frame.
@@ -100,7 +106,6 @@ class _LoadingScreenState extends State<LoadingScreen> {
       ]).timeout(const Duration(seconds: 8), onTimeout: () => <Object?>[]);
     } catch (e) {
       debugPrint('Preloading world failed: $e');
-      if (widget.validate) return false;
     }
     return true;
   }
